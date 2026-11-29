@@ -2,7 +2,7 @@
 
 > 仓库地址：`https://github.com/Abcd789JK/mihomo_scripts`
 >
-> 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，步骤与截图见 [PVE_TUN.md](./PVE_TUN.md)。
+> 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，步骤与截图见 [pve-tun.md](./pve-tun.md)。
 
 面向 Linux 服务器、软路由与容器环境的 mihomo（Clash.Meta）内核一键安装与交互式管理脚本。安装器自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务，并生成一份开箱可用的配置：默认启用 TUN 透明代理、fake-ip DNS 与 mrs 规则集分流，自带 zashboard 面板，装完只差填入机场订阅。
 
@@ -39,7 +39,7 @@ mihomo_scripts/
 ├── config.yaml             # 默认配置模板（脚本从仓库根目录下载）
 ├── mihomo.service          # systemd 单元
 ├── mihomo.openrc           # OpenRC 服务脚本
-├── PVE_TUN.md              # PVE / LXC 开启 TUN 的图文教程
+├── pve-tun.md              # PVE / LXC 开启 TUN 的图文教程
 └── CHANGELOG.md  LICENSE  README.md
 ```
 
@@ -87,7 +87,7 @@ IP 转发由安装器写入 `/etc/sysctl.d/99-ip-forward.conf`（`net.ipv4.ip_fo
 | 8.1 | 命令行 / API `pct set`（面板没有直通设备入口） |
 | 7.x 与 8.0 | 手动编辑容器配置文件 |
 
-**PVE 8.2 及以上（面板操作）**：创建容器后先不要启动，选中容器依次点击 **资源 - 添加 - 直通设备（Device Passthrough）**，设备填 `/dev/net/tun`，确认后再启动。截图见 [PVE_TUN.md](./PVE_TUN.md)。
+**PVE 8.2 及以上（面板操作）**：创建容器后先不要启动，选中容器依次点击 **资源 - 添加 - 直通设备（Device Passthrough）**，设备填 `/dev/net/tun`，确认后再启动。截图见 [pve-tun.md](./pve-tun.md)。
 
 **PVE 8.1 及以上（命令行）**：在 PVE 节点上以 root 执行，`100` 换成实际 CT ID：
 
