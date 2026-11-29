@@ -2,7 +2,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-约定：发布通道由 Git 分支承载（`main` 正式版 / `beta` 测试版），版本号按通道区分——`main` 为 `X.Y.Z`，`beta` 为 `X.Y.Z-beta`。`-beta` 只用于版本号显示，不进入下载链接或 tag 地址；`beta` 合并到 `main` 时删除后缀、保留数字版本号。
+约定：脚本与配套文件固定从 GitHub `main` 分支获取，版本号为三段式 `X.Y.Z`；mihomo 内核另有独立的 `stable` / `alpha` 通道。以下历史条目中出现的 `beta` 通道与 `-beta` 后缀均为当时版本的记录，仅作历史留存，当前版本已不再使用。
+
+## [2.6.4] - 2026-11-29
+
+**移除脚本自身的 Beta 发布通道，安装与自更新统一固定使用 main；mihomo 内核 stable / alpha 通道保持不变。**
+
+### Removed
+
+- `install.sh`：移除脚本 beta 位置参数、`main|beta` 通道校验、`/beta/install.sh` 安装示例与帮助说明；安装来源固定为 GitHub `main` 分支。
+- `mihomo.sh`：移除脚本通道选择、`channel.txt` 读写与自更新分支动态选择；自更新固定取 `main`（仍先锁定具体 commit 再下载）。
+- 两个脚本删除 `RELEASE_CHANNEL` / `RELEASE_FILE` / `REPO_RAW` 运行期派生等脚本通道变量与 `valid_release_channel` / `apply_release_channel` / `read_release_channel` / `save_release_channel` 等函数；资源地址改为由固定 `REPO_RAW=.../main` 派生。
+- 仓库内清理：`README.md`、`PVE_TUN.md`、Issue / PR 模板、CI 分支触发与 `tests/smoke.sh` 中的脚本 beta 通道说明与测试；CI 仅在 `main` 上触发。
+
+### Changed
+
+- `tests/smoke.sh` 的通道检查改为验证「固定 main、无脚本通道残留、内核 stable / alpha 保留」，不再校验 beta 通道读写与预发布版本比较。
+- 版本号由 `2.6.3` 递增为 `2.6.4`，两脚本文件头 `# ver` 与 `readonly SCRIPT_VERSION` 同步。
+
+### 影响与迁移
+
+- 旧版安装在 `/root/mihomo/channel.txt` 的通道记录不再被读取，脚本固定使用 `main`；该文件残留不会影响运行。
+- 从旧脚本通道安装的机器升级后统一走 `main`；订阅、面板密钥与运行配置不受影响。
+- mihomo 内核通道 `stable` / `alpha` 及菜单 9 切换功能完全保留。
 
 ## [2.6.3-beta] - 2026-11-28
 

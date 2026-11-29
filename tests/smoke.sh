@@ -181,10 +181,21 @@ for f in "${FILES[@]}"; do
     else
         bad "${f} 缺少 alpha 内核版本获取"
     fi
-    if grep -qE 'stable\|alpha' "${ROOT_DIR}/${f}"; then
-        ok "${f} 保留 stable / alpha 内核通道校验"
+    # install.sh 用参数正则校验内核通道；mihomo.sh 用菜单函数切换内核通道
+    if [[ "$f" == "install.sh" ]]; then
+        if grep -qE 'stable\|alpha' "${ROOT_DIR}/${f}"; then
+            ok "${f} 保留 stable / alpha 内核通道校验"
+        else
+            bad "${f} 缺少 stable / alpha 内核通道校验"
+        fi
     else
-        bad "${f} 缺少 stable / alpha 内核通道校验"
+        if grep -q 'download_and_install()' "${ROOT_DIR}/${f}" \
+            && grep -q 'download_and_install stable' "${ROOT_DIR}/${f}" \
+            && grep -q 'download_and_install alpha' "${ROOT_DIR}/${f}"; then
+            ok "${f} 保留 stable / alpha 内核通道切换"
+        else
+            bad "${f} 缺少 stable / alpha 内核通道切换"
+        fi
     fi
 done
 
