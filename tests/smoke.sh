@@ -2,13 +2,12 @@
 
 # --------------------------------------------------
 # name   : tests/smoke.sh
-# desc   : 静态自检 —— 结构 / 语法 / 行尾 / 版本 / 通道机制 / 通道读写
+# desc   : 静态自检 —— 结构 / 语法 / 行尾 / 版本 / 固定 main 来源 / 内核通道
 #          不安装、不改系统、不需要 root，本地与 CI 共用同一份
 # usage  : bash tests/smoke.sh
-# 分支模型：
-#   main = 正式版，beta = 测试版；两个分支目录结构、文件名称完全一致，
-#   脚本都在仓库根目录，通道只由运行期参数与 channel.txt 决定。
-#   版本号按分支区分：main 为 X.Y.Z，beta 为 X.Y.Z-beta，两个分支跑同一份检查。
+# 发布模型：
+#   脚本与配套文件固定从 GitHub main 分支获取，不提供脚本通道选择；
+#   mihomo 内核通道 stable / alpha 独立保留；版本号为三段式 X.Y.Z。
 # --------------------------------------------------
 
 # 必须用 bash 运行：dash/sh 不支持 [[ ]] 与数组。
@@ -95,11 +94,7 @@ done
 
 # ---------- 5. 版本号 ----------
 title '5/8 版本号一致性'
-# 版本规范：main = X.Y.Z；beta = X.Y.Z-beta；重复后缀一律拒绝。
-BRANCH_NAME="${GITHUB_REF_NAME:-}"
-if [[ -z "$BRANCH_NAME" ]] && git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-    BRANCH_NAME=$(git -C "$ROOT_DIR" branch --show-current 2>/dev/null || true)
-fi
+# 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -112,19 +107,10 @@ for f in "${FILES[@]}"; do
         bad "${f} 头部 ${header} ≠ 常量 ${const}"
         continue
     fi
-    if [[ "$const" == *-beta-beta* ]]; then
-        bad "${f} 版本 '${const}' 含重复 -beta 后缀"
+    if [[ ! "$const" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        bad "${f} 版本 '${const}' 格式非法（应为 X.Y.Z）"
         continue
     fi
-    if [[ ! "$const" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z][0-9A-Za-z.]*)?$ ]]; then
-        bad "${f} 版本 '${const}' 格式非法"
-        continue
-    fi
-    case "$BRANCH_NAME" in
-        beta)
-            [[ "$const" == *-beta ]] || bad "${f} beta 分支版本 '${const}' 缺少 -beta 后缀"
-            ;;
-    esac
     ok "${f} 版本一致：${const}"
     if [[ -z "$EXPECT_VERSION" ]]; then
         EXPECT_VERSION="$const"
@@ -133,38 +119,8 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# 版本比较逻辑实际执行：正式版高于预发布版，重复后缀被拒绝。
-VERIFY_DIR="$(mktemp -d -p . 2>/dev/null || true)"
-if [[ -n "$VERIFY_DIR" && -d "$VERIFY_DIR" ]]; then
-    sed -n '/^is_semver()/,/^}/p; /^compare_semver()/,/^}/p' "${ROOT_DIR}/mihomo.sh" > "${VERIFY_DIR}/semver.sh"
-    semver_check() { bash -c 'source "$1"; shift; eval "$*"' _ "${VERIFY_DIR}/semver.sh" "$1" 2>/dev/null; }
-    if [[ "$(semver_check 'compare_semver 2.6.1 2.6.1-beta')" == "1" ]]; then
-        ok '正式版 2.6.1 高于预发布版 2.6.1-beta'
-    else
-        bad '版本比较未正确区分正式版与预发布版'
-    fi
-    if [[ "$(semver_check 'compare_semver 2.6.1-beta 2.6.1')" == "-1" ]]; then
-        ok '预发布版 2.6.1-beta 低于正式版 2.6.1'
-    else
-        bad '预发布版降级判断异常'
-    fi
-    if [[ "$(semver_check 'compare_semver 2.6.1-beta 2.6.1-beta')" == "0" ]]; then
-        ok '相同版本比较结果一致'
-    else
-        bad '相同版本比较异常'
-    fi
-    if semver_check 'compare_semver 2.6.1-beta-beta 2.6.1'; then
-        bad '重复 -beta 后缀未被版本校验拒绝'
-    else
-        ok '重复 -beta 后缀被版本校验拒绝'
-    fi
-    rm -rf -- "$VERIFY_DIR"
-else
-    warn '无法创建临时目录，跳过版本比较检查'
-fi
-
-# ---------- 6. 通道机制 ----------
-title '6/8 通道机制（无硬编码分支）'
+# ---------- 6. 固定 main 来源 ----------
+title '6/8 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -174,137 +130,63 @@ for f in "${FILES[@]}"; do
         bad "${f} 缺少 REPO_URL 基础地址"
     fi
 
-    # 分支名不得出现在代码里：一旦写死，beta → main 合并后仍会去取旧分支
-    if grep -nE 'REPO_BRANCH|refs/heads/(main|beta)' "${ROOT_DIR}/${f}" >/dev/null 2>&1; then
-        bad "${f} 硬编码了分支（REPO_BRANCH 或 refs/heads/<分支>）"
+    # 资源地址必须由固定 main 的 REPO_RAW 派生，且落在仓库根目录
+    if grep -qE '^readonly REPO_RAW="\$\{REPO_URL\}/main"$' "${ROOT_DIR}/${f}"; then
+        ok "${f} 资源根固定为 main 分支"
     else
-        ok "${f} 无硬编码分支"
+        bad "${f} 资源根未固定为 main 分支"
     fi
-
-    # 资源地址必须由通道派生，且落在仓库根目录
-    if grep -qE '^\s*(SHELL|INSTALL|CONFIG)_URL="\$\{REPO_RAW\}/' "${ROOT_DIR}/${f}"; then
-        ok "${f} 资源地址由 REPO_RAW 派生"
-    else
-        bad "${f} 资源地址未由 REPO_RAW 派生"
-    fi
-    if grep -qE '\$\{REPO_RAW\}/(mihomo|mihomo_beta)/' "${ROOT_DIR}/${f}"; then
-        bad "${f} 资源地址仍指向 mihomo/ 或 mihomo_beta/ 子目录"
-    else
-        ok "${f} 资源地址无旧子目录"
-    fi
-
-    for fn in valid_release_channel release_channel_name apply_release_channel read_release_channel save_release_channel; do
-        if grep -q "^${fn}()" "${ROOT_DIR}/${f}"; then
-            ok "${f} 含函数 ${fn}"
-        else
-            bad "${f} 缺少函数 ${fn}"
-        fi
-    done
-
     for a in "${ASSETS[@]}"; do
         if [[ "$a" == "mihomo.yaml" ]] || [[ "$f" == "install.sh" ]]; then
             grep -Fq "\${REPO_RAW}/${a}" "${ROOT_DIR}/${f}" || bad "${f} 未引用根目录资源 ${a}"
         fi
     done
+    if grep -qE '\$\{REPO_RAW\}/(mihomo|mihomo_beta)/' "${ROOT_DIR}/${f}"; then
+        bad "${f} 资源地址仍指向 mihomo/ 或 mihomo_beta/ 子目录"
+    else
+        ok "${f} 资源地址无旧子目录"
+    fi
 done
 
-# install.sh：位置参数即脚本通道，且必须严格校验
-if grep -q '无效的脚本通道' "${ROOT_DIR}/install.sh"; then
-    ok 'install.sh 校验脚本通道参数'
+# 两脚本不得再出现脚本通道机制与 channel.txt 依赖
+readonly CHANNEL_TOKENS='RELEASE_CHANNEL|RELEASE_DEFAULT|RELEASE_FILE|valid_release_channel|release_channel_name|apply_release_channel|read_release_channel|save_release_channel|release_channel|channel\.txt|/beta/'
+for f in "${FILES[@]}"; do
+    [[ -f "${ROOT_DIR}/${f}" ]] || continue
+    if grep -nE "$CHANNEL_TOKENS" "${ROOT_DIR}/${f}" >/dev/null 2>&1; then
+        bad "${f} 仍存在脚本通道或 channel.txt 残留"
+        grep -nE "$CHANNEL_TOKENS" "${ROOT_DIR}/${f}" | head -5
+    else
+        ok "${f} 无脚本通道与 channel.txt 残留"
+    fi
+done
+
+# 自更新 API 固定取 main 分支提交
+if grep -qE 'api\.github\.com/repos/\$\{repository\}/commits/main' "${ROOT_DIR}/mihomo.sh"; then
+    ok 'mihomo.sh 自更新锁定 main 分支提交'
 else
-    bad 'install.sh 未校验脚本通道参数'
-fi
-if grep -q 'save_release_channel' "${ROOT_DIR}/install.sh"; then
-    ok 'install.sh 安装后保存通道'
-else
-    bad 'install.sh 未保存通道'
-fi
-# mihomo.sh：启动读取通道，重装把通道透传给安装脚本
-if grep -q 'read_release_channel' "${ROOT_DIR}/mihomo.sh"; then
-    ok 'mihomo.sh 启动读取通道'
-else
-    bad 'mihomo.sh 未读取通道'
-fi
-if grep -q 'bash "$tmp" "$RELEASE_CHANNEL"' "${ROOT_DIR}/mihomo.sh"; then
-    ok 'mihomo.sh 重装透传通道'
-else
-    bad 'mihomo.sh 重装未透传通道'
+    bad 'mihomo.sh 自更新未锁定 main 分支提交'
 fi
 
-# ---------- 7. 通道读写的实际执行 ----------
-# 把两份脚本里的通道函数抽出来，在隔离临时目录里真跑一遍：
-# 保存 → 读回 → 缺文件回退 main → 非法内容回退 main。
-title '7/8 通道读写实际执行'
-WORK_DIR="$(mktemp -d 2>/dev/null || true)"
-if [[ -z "$WORK_DIR" || ! -d "$WORK_DIR" ]]; then
-    warn '无法创建临时目录，跳过通道读写检查'
-else
-    for f in "${FILES[@]}"; do
-        [[ -f "${ROOT_DIR}/${f}" ]] || continue
-        block="${WORK_DIR}/block-${f}.sh"
-        sed -n '/^# 脚本通道（main 正式版/,/^# 发行版识别/p' "${ROOT_DIR}/${f}" | sed '$d' > "$block"
-        if [[ ! -s "$block" ]]; then
-            bad "${f} 未找到脚本通道函数块（注释锚点被改动？）"
-            continue
-        fi
-
-        # 隔离执行：只加载函数块 + 常量与日志桩，RELEASE_FILE 指向临时目录
-        ch_run() {
-            bash -c '
-                set -Eeuo pipefail
-                REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
-                RELEASE_DEFAULT="main"
-                RELEASE_FILE="$2/channel.txt"
-                RELEASE_CHANNEL=""; REPO_RAW=""; CONFIG_URL=""; SHELL_URL=""; INSTALL_URL=""
-                SERVICE_URL_SYSTEMD=""; SERVICE_URL_OPENRC=""
-                log_warn() { printf "WARN:%s\n" "$*" >&2; }
-                log_error() { printf "ERROR:%s\n" "$*" >&2; }
-                source "$1"
-                shift 2
-                eval "$*"
-            ' _ "$block" "$WORK_DIR" "$1"
-        }
-
-        # 通道 → 地址推导
-        if [[ "$(ch_run 'apply_release_channel beta; printf "%s" "$SHELL_URL"' 2>/dev/null)" \
-            == "https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/beta/mihomo.sh" ]]; then
-            ok "${f} beta 通道地址推导正确"
-        else
-            bad "${f} beta 通道地址推导异常"
-        fi
-
-        # 保存 → 读回
-        ch_run 'apply_release_channel beta; save_release_channel' >/dev/null 2>&1 || bad "${f} 保存通道失败"
-        if [[ "$(ch_run 'read_release_channel; printf "%s" "$RELEASE_CHANNEL"' 2>/dev/null)" == "beta" ]]; then
-            ok "${f} 通道保存后可读回"
-        else
-            bad "${f} 通道读回失败"
-        fi
-
-        # 缺文件 → main + 告警
-        mv -f "${WORK_DIR}/channel.txt" "${WORK_DIR}/channel.bak" 2>/dev/null || true
-        out="$(ch_run 'read_release_channel; printf "%s" "$RELEASE_CHANNEL"' 2>&1)"
-        case "$out" in
-            *WARN*main*) ok "${f} 缺记录时回退 main 并告警" ;;
-            *) bad "${f} 缺记录时未正确回退（${out//$'\n'/ }）" ;;
-        esac
-
-        # 内容非法 → 拒绝继续（不静默回退到任何通道）
-        printf 'weird\n' > "${WORK_DIR}/channel.txt"
-        if out="$(ch_run 'read_release_channel' 2>&1)"; then
-            bad "${f} 非法记录时仍继续执行（应拒绝，避免静默切通道）"
-        elif [[ "$out" == *非法* ]]; then
-            ok "${f} 非法记录时拒绝继续并说明原因"
-        else
-            bad "${f} 非法记录时报错信息不明确（${out//$'\n'/ }）"
-        fi
-
-        mv -f "${WORK_DIR}/channel.txt" "${WORK_DIR}/channel.bak2" 2>/dev/null || true
-    done
-    # 清理由本脚本创建的临时目录：先切进去用相对名删除，避免绝对盘符路径
-    ( cd "$WORK_DIR" && rm -f ./* 2>/dev/null || true )
-    rmdir "$WORK_DIR" 2>/dev/null || true
-fi
+# ---------- 7. 内核通道保留 ----------
+title '7/8 mihomo 内核通道 stable / alpha 保留'
+for f in "${FILES[@]}"; do
+    [[ -f "${ROOT_DIR}/${f}" ]] || continue
+    if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
+        ok "${f} 保留内核通道显示函数"
+    else
+        bad "${f} 缺少内核通道显示函数"
+    fi
+    if grep -q 'fetch_alpha_version()' "${ROOT_DIR}/${f}"; then
+        ok "${f} 保留 alpha 内核版本获取"
+    else
+        bad "${f} 缺少 alpha 内核版本获取"
+    fi
+    if grep -qE 'stable\|alpha' "${ROOT_DIR}/${f}"; then
+        ok "${f} 保留 stable / alpha 内核通道校验"
+    else
+        bad "${f} 缺少 stable / alpha 内核通道校验"
+    fi
+done
 
 # ---------- 8. 可执行位与 shellcheck ----------
 title '8/8 可执行位 / shellcheck'

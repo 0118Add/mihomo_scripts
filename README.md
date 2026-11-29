@@ -6,18 +6,12 @@
 
 面向 Linux 服务器、软路由与容器环境的 mihomo（Clash.Meta）内核一键安装与交互式管理脚本。安装器自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务，并生成一份开箱可用的配置：默认启用 TUN 透明代理、fake-ip DNS 与 mrs 规则集分流，自带 zashboard 面板，装完只差填入机场订阅。
 
-脚本分两个发布通道：`main` 是正式版，`beta` 是测试版。安装命令不带参数时装正式版，显式传 `beta` 才装测试版；安装成功后写入通道记录，管理脚本自更新沿用该通道。当前版本号显示在 `mihomo` 菜单页头，每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
+脚本与配套文件统一从 GitHub `main` 分支获取，自更新、重装也固定使用 `main`。mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本发布来源无关。当前版本号显示在 `mihomo` 菜单页头，每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
 
 最短路径——root 下执行以下命令完成安装：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
-```
-
-要用测试版时，脚本地址换成 `beta` 分支，并在末尾显式带上 `beta` 参数：
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/beta/install.sh) beta
 ```
 
 ---
@@ -29,19 +23,19 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/bet
 | 一键安装 | 自动识别发行版与架构、补齐依赖、下载内核、写入 systemd/OpenRC 服务、生成订阅配置与 zashboard 面板 |
 | 开箱可用 | 默认 TUN + fake-ip DNS + mrs 规则集分流，国内域名与节点域名分别解析，装完只差一条机场订阅 |
 | 交互式管理 | `mihomo` 命令进入菜单，覆盖重装、更新、卸载、启停、自启、内核通道切换、配置管理、日志、脚本自更新 |
-| 双通道 | `main` 正式版与 `beta` 测试版各自独立安装、独立更新，安装时选定、装后持久保存 |
+| 内核双通道 | mihomo 内核可选 `stable` 正式版与 `alpha` 测试版，与脚本发布来源无关 |
 | 国内可用 | 网络受限时自动改用镜像与备用地址，仍能取回脚本与内核 |
 
 ---
 
 ## 二、目录结构
 
-仓库只需要这几个文件，两个通道用的是同一套：
+仓库只需要这几个文件：
 
 ```text
 mihomo_scripts/
-├── install.sh              # 一键安装脚本（位置参数指定发布通道）
-├── mihomo.sh               # 交互管理脚本（启动时读取已保存的通道）
+├── install.sh              # 一键安装脚本（固定从 main 获取）
+├── mihomo.sh               # 交互管理脚本（自更新固定使用 main）
 ├── mihomo.yaml             # 默认配置（脚本从仓库根目录下载）
 ├── mihomo.service          # systemd 单元
 ├── mihomo.openrc           # OpenRC 服务脚本
@@ -50,8 +44,6 @@ mihomo_scripts/
 ```
 
 [PVE_TUN.md](./PVE_TUN.md) 是面向新装机的图文教程，只保留 PVE / LXC 开启 TUN 的截图步骤与安装入口；换源、依赖、配置与常见问题以本文为准。[CHANGELOG.md](./CHANGELOG.md) 记录每个版本的改动，更新前可以先看一眼。
-
-两个通道装出来的目录完全一样，区别只在脚本内容：`main` 取正式版，`beta` 取测试版。
 
 **安装后的运行时目录**
 
@@ -62,7 +54,6 @@ mihomo_scripts/
 | `/root/mihomo/config.yaml.bak` | 最近一次修改前的配置备份（固定覆盖同一份） |
 | `/root/mihomo/ui/` | zashboard 面板静态文件 |
 | `/root/mihomo/version.txt` | 当前内核版本 |
-| `/root/mihomo/channel.txt` | 脚本通道记录 |
 | `/usr/bin/mihomo` | 交互菜单入口 |
 
 ---
@@ -234,48 +225,34 @@ systemctl enable --now sshd
 
 ## 四、安装
 
-**正式版（默认通道，推荐）**
-
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
 
-**测试版（尝鲜 / 协助验证）**
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/beta/install.sh) beta
-```
-
-不带参数时始终安装正式版，显式传 `beta` 才安装测试版；也可以先下载再执行：
+脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道；也可以先下载再执行：
 
 ```bash
 curl -fsSL -o install.sh https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh
 bash install.sh
 ```
 
-测试版同理：脚本从 `beta` 分支取，执行时带上 `beta` 参数（`bash install.sh beta`）。
-
-**国内网络（jsDelivr 镜像，通道规则不变）**
+**国内网络（jsDelivr 镜像）**
 
 ```bash
-# 正式版：不带参数
 bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
-
-# 测试版：@beta + beta 参数，两者缺一不可
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@beta/install.sh) beta
 ```
 
-镜像只替换下载地址，安装哪个通道仍由参数决定；只把 `@main` 改成 `@beta` 而不加 `beta` 参数，装出来的仍是正式版。
+镜像只替换下载地址，脚本来源固定为 `main` 分支。
 
 ### 安装过程
 
-安装器按固定顺序推进：检测系统环境 → 检测网络连通性 → 安装运行依赖 → 检查 IP 转发 → 检测系统架构 → 下载内核 → 安装系统服务 → 安装管理面板 → 安装管理脚本 → 写入配置 → 记录脚本通道，共 11 步。关键步骤失败会报错并停止；管理面板下载失败只告警，不影响内核运行。通道记录只在全部步骤成功后写入，失败不会覆盖原有记录。
+安装器按固定顺序推进：检测系统环境 → 检测网络连通性 → 安装运行依赖 → 检查 IP 转发 → 检测系统架构 → 下载内核 → 安装系统服务 → 安装管理面板 → 安装管理脚本 → 写入配置，共 10 步。关键步骤失败会报错并停止；管理面板下载失败只告警，不影响内核运行。
 
 交互安装过程中会询问三件事（管道 / 非交互安装取默认值）：
 
 | 询问 | 说明 |
 |---|---|
-| 内核通道 | 未给 `--channel` 时询问，默认 `stable`；`alpha` 为抢先版内核。与脚本通道（`main` / `beta`）相互独立 |
+| 内核通道 | 未给 `--channel` 时询问，默认 `stable`；`alpha` 为抢先版内核。与脚本发布来源无关 |
 | 面板密钥 | 默认启用：首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥；关闭后面板无鉴权，只适合完全隔离的内网 |
 | 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上 |
 
@@ -288,7 +265,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@beta/inst
 - 现有 `config.yaml` 先备份为 `config.yaml.bak`；
 - **只保留机场订阅段**（`proxy-providers`）与面板密钥，其余配置项恢复成默认配置；过程中仍会询问是否启用面板密钥，保留现有配置时沿用原密钥，不保留时重新生成，选择禁用则移除密钥；
 - 自定义过的端口、DNS、规则、代理组不会保留，需要的话请另外保存一份 `config.yaml`；
-- 通道由本次命令决定：不带参数装正式版，显式传 `beta` 装测试版，不再沿用旧通道记录；订阅无需重新输入。
+- 脚本与配套文件仍从 `main` 分支获取；订阅无需重新输入。
 
 从菜单 **1 安装 mihomo** 重装走的是同一套安装器：目录原地覆盖，安装器随后会问「是否保留现有订阅与配置（保留会先备份）」。选保留即可沿用机场订阅与面板密钥（`config.yaml` 先备份为 `config.yaml.bak`），选不保留则按全新安装处理，不留备份。
 
@@ -297,7 +274,6 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@beta/inst
 | 项目 | 路径 / 值 |
 |---|---|
 | 安装目录 / 配置 | `/root/mihomo/`（配置为 `/root/mihomo/config.yaml`） |
-| 脚本通道记录 | `/root/mihomo/channel.txt` |
 | 命令入口 | `/usr/bin/mihomo` |
 | 服务 | `/etc/systemd/system/mihomo.service` 或 `/etc/init.d/mihomo` |
 | 转发参数 | `/etc/sysctl.d/99-ip-forward.conf` |
@@ -379,7 +355,7 @@ systemctl restart mihomo                             # 或菜单 6
 | 12 | 更新管理脚本自身 |
 | 0 或 q | 退出 |
 
-菜单状态区按系统运行 / 版本更新 / 网络访问三组排列，用 50 字符分隔线分组，不增加分组标题。「内核通道」按内核版本真实信息显示正式版（stable）或测试版（alpha），「脚本通道」按脚本通道记录显示正式版（main）或测试版（beta），两者互不推断；测试版以黄色提示，异常为红色，停止 / 禁用 / 无数据 / 未安装为灰色或默认色，面板地址为蓝色。「脚本更新」只表示管理脚本文件头的更新时间，脚本版本号只在页头「名  称」行显示一次。
+菜单状态区按系统运行 / 版本更新 / 网络访问三组排列，用 50 字符分隔线分组，不增加分组标题。「内核通道」按内核版本真实信息显示正式版（stable）或测试版（alpha）；alpha 以黄色提示，异常为红色，停止 / 禁用 / 无数据 / 未安装为灰色或默认色，面板地址为蓝色。「脚本更新」只表示管理脚本文件头的更新时间，脚本版本号只在页头「名  称」行显示一次。
 
 ### 管理面板
 
@@ -403,10 +379,9 @@ logread | grep mihomo            # OpenRC 下的日志
 **什么情况下用菜单 12**
 
 - 安装后过了一段时间，想用上新版菜单与已修复的问题（当前版本号显示在菜单页头）；
-- 想确认有没有新版，或本次更新只想换脚本、不想动内核；
-- `beta` 通道的更新想立刻用上（`beta` 每次推送即生效，`main` 随正式版一起发布）。
+- 想确认有没有新版，或本次更新只想换脚本、不想动内核。
 
-要换脚本通道时不要用菜单 12，改用第四章对应通道的安装命令，见下方对照表。
+菜单 12 固定从 `main` 分支取脚本，不提供其他脚本通道。
 
 **操作步骤**
 
@@ -436,7 +411,6 @@ logread | grep mihomo            # OpenRC 下的日志
 | 升级菜单脚本 | 菜单 12 | 只替换 `/usr/bin/mihomo` |
 | 升级内核到当前内核通道的最新版 | 菜单 2 | 只替换内核二进制，服务会重启 |
 | 在 `stable` / `alpha` 内核之间切换 | 菜单 9 | 只替换内核二进制，服务会重启 |
-| 换脚本通道（`main` ↔ `beta`） | 重跑对应通道的安装命令 | 脚本与配套文件，订阅保留 |
 
 > 菜单 12 只在当前仓库内升级。脚本还停留在 2.5.x 及更早、或装自旧仓库时，它只能拿到旧地址上的版本，必须按第八章用新地址重装一次。
 
@@ -446,66 +420,31 @@ logread | grep mihomo            # OpenRC 下的日志
 
 ---
 
-## 七、发布通道
+## 七、脚本来源与内核通道
 
-**通道只决定脚本本身从哪个分支获取**。安装时由命令参数决定：不带参数默认 `main`，显式传 `beta` 安装测试版；成功后写入 `/root/mihomo/channel.txt`，管理脚本自更新沿用该通道，重装再按新的命令参数执行。
+**脚本发布来源固定为 GitHub `main` 分支**：安装、菜单 12 自更新、重装与默认配置下载都从 `main` 取，不提供脚本通道选择，也不使用任何通道记录文件。位置参数一律不接受。
 
-| | 正式版 `main` | 测试版 `beta` |
-|---|---|---|
-| 定位 | 稳定版本 | 开发中的版本 |
-| 脚本来源 | `main` 分支 | `beta` 分支 |
-| 更新节奏 | 随正式版发布更新 | 每次推送即生效 |
-| 风险 | 低 | 可能存在未验证的行为变化 |
-| 适合 | 生产节点、长期运行 | 尝鲜、协助验证、提前发现问题 |
+**mihomo 内核通道独立可选**：`--channel stable|alpha` 选择内核通道（`stable` 正式版 / `alpha` 抢先版），交互安装时也会询问，默认 `stable`。内核通道可用菜单 9 随时切换，与脚本来源互不约束。
 
-**通道与内核版本是两件事**：
-
-- 位置参数 `beta` 选的是**脚本通道**（测试版 beta），不带参数即正式版 main；非法参数直接报错退出；
-- `--channel stable|alpha` 选的是**mihomo 内核通道**（正式版 stable / 测试版 alpha）。
-
-正式版脚本配 alpha 内核是完全合法的组合，两者互不约束。
-
-**版本号**：脚本内的版本常量为 `X.Y.Z`（`main`）与 `X.Y.Z-beta`（`beta`），菜单页头显示时加 `v` 前缀（如 `vX.Y.Z-beta`）；`-beta` 只用于版本号显示，不进入下载链接。`beta` 合并到 `main` 时移除后缀、保留数字版本号。版本号只在菜单页头显示一次，状态区不重复；当前数字版本以页头为准，不在文档中重复维护。
-
-**通道是怎么确定的**
-
-1. 安装时显式传 `main` → 安装正式版，成功后记录 `main`；
-2. 安装时显式传 `beta` → 安装测试版，成功后记录 `beta`；
-3. 不带参数 → 始终安装正式版 `main`，不读取历史 `channel.txt`；
-4. 传入其他位置参数 → 明确报错并退出，不做猜测或回退。
-
-以上规则对全新安装和覆盖安装相同。`channel.txt` 只在全部安装步骤成功后写入；安装失败保留原有记录。管理脚本启动时会读取该文件，内容非法（手工改坏或写入中断）时直接报错停止，不做静默回退。修复方式：
-
-```bash
-printf 'main\n' > /root/mihomo/channel.txt      # 修正记录（把 main 换成 beta 即测试版）
-# 或重跑对应通道的安装命令重新写入
-```
-
-**测试版风险提示**
-
-- `beta` 是开发分支，可能包含未完成的功能、未处理好的边界情况，甚至服务启动失败；
-- 升级测试版前建议先备份 `/root/mihomo/config.yaml`；
-- 生产环境请使用 `main`；
-- 从测试版回到正式版：重跑第四章的正式版安装命令，订阅与面板密钥会被保留，其余配置恢复默认。
+**版本号**：脚本版本常量为三段式 SemVer `X.Y.Z`，菜单页头显示时加 `v` 前缀；版本号只在菜单页头显示一次，状态区不重复。当前数字版本以页头为准，不在文档中重复维护。
 
 ---
 
 ## 八、旧版本升级到当前仓库
 
-2.6.0 起安装脚本移到了仓库根目录，安装地址和通道机制都变了。旧版安装不能靠脚本自带的自更新升上来，要用新地址重装一次。
+2.6.0 起安装脚本移到了仓库根目录。旧版安装不能靠脚本自带的自更新升上来，要用新地址重装一次。
 
 **先确认自己是不是旧版**
 
 ```bash
-cat /root/mihomo/channel.txt   # 没有这个文件 = 2.5.x 及更早，需要迁移
-mihomo                         # 菜单页头显示当前脚本版本
+mihomo   # 菜单页头显示当前脚本版本
 ```
 
 | 当前状态 | 是否需要迁移 |
 |---|---|
 | 装自旧仓库 `Abcd789JK/Tools`（地址含 `Script/mihomo/`） | 需要 |
 | 装自本仓库 2.5.x 及更早（地址含 `main/mihomo/` 或 `beta/mihomo_beta/`） | 需要 |
-| 已有 `/root/mihomo/channel.txt`，菜单页头为 2.6.0 或更新 | 不需要，后续用第六章的菜单 12 跟进 |
+| 菜单页头为 2.6.0 或更新 | 不需要，后续用第六章的菜单 12 跟进 |
 
 **新旧地址对照**
 
@@ -513,8 +452,7 @@ mihomo                         # 菜单页头显示当前脚本版本
 |---|---|
 | `.../Tools/.../Script/mihomo/install.sh` | `.../mihomo_scripts/main/install.sh` |
 | `<repo>/main/mihomo/install.sh` | `<repo>/main/install.sh` |
-| `<repo>/beta/mihomo_beta/install.sh` | `<repo>/beta/install.sh` |
-| 无通道记录 | `/root/mihomo/channel.txt` |
+| `<repo>/beta/mihomo_beta/install.sh` | `<repo>/main/install.sh` |
 
 **升级步骤**
 
@@ -524,13 +462,12 @@ mihomo                         # 菜单页头显示当前脚本版本
     cp -f /root/mihomo/config.yaml /root/mihomo-config-backup.yaml
     ```
 
-2. 用新地址重跑安装命令：原来装正式版的直接用 `main` 脚本地址、不传参数；原来装测试版的用 `beta` 脚本地址并显式加 `beta` 参数。**不要顺手换通道**，否则测试版机器会被带到正式版（或反之）。命令见第四章。
+2. 用第四章的新地址重跑安装命令，不传任何位置参数。
 3. 安装器提示「检测到已存在的安装目录」时，先问「继续将覆盖安装」输入 `y`；再问「是否保留现有订阅与配置」保持默认 `Y` 回车。这一步才会保留订阅与面板密钥。
-4. 装完确认通道记录与版本：
+4. 装完确认版本：
 
     ```bash
-    cat /root/mihomo/channel.txt   # 应输出 main 或 beta
-    mihomo                         # 页头版本应为 2.6.0 或更新
+    mihomo   # 页头版本应为 2.6.0 或更新
     ```
 
 5. 面板地址与密钥一般不变；打不开时到菜单 10 → 5 查看或更换密钥。
@@ -541,7 +478,7 @@ mihomo                         # 菜单页头显示当前脚本版本
 - 内核会重新下载为当前内核通道的最新版，服务在安装结束时自动重启。
 - 旧脚本的自更新仍指向旧地址，仓库调整后可能失效（404）；失败时保留原脚本，不会把机器留在半更新状态，按上面步骤重装即可。
 - 迁移后请改掉手边保存的旧命令，继续用旧地址会装回旧版本。
-- 旧仓库里的 `mihomo/`、`mihomo_beta/` 目录不再维护，以后升级只认新地址。
+- 旧仓库里的 `mihomo/`、`mihomo_beta/` 目录不再维护，以后升级只认新地址；旧安装的脚本通道记录文件已不再使用。
 
 ---
 
@@ -560,7 +497,7 @@ mihomo                         # 菜单页头显示当前脚本版本
 `mixed-port` 没有鉴权，只能用防火墙限制来源；不需要局域网代理时把 `allow-lan` 关闭。
 
 **安装命令 404 或 raw 拉不下来**
-换 jsDelivr 镜像，或在地址前加 `https://github.boki.moe/` 前缀；同时确认脚本地址的分支与参数匹配：`main` 分支不带参数，`beta` 分支必须带 `beta` 参数。
+换 jsDelivr 镜像，或在地址前加 `https://github.boki.moe/` 前缀；脚本地址固定使用 `main` 分支，不接受任何位置参数。
 
 **执行完 `install.sh` 文件不见了**
 安装成功后脚本会删除自身，属预期行为；通过管道执行（`bash <(curl ...)`）时没有落地文件，不存在这个问题。
@@ -588,9 +525,6 @@ apk add --no-cache tzdata && \
 
 **Alpine 上 `systemctl` 不存在**
 Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo`，日志用 `logread | grep mihomo`。
-
-**如何从测试版回到正式版**
-重跑正式版安装命令即可，订阅与配置会保留，`channel.txt` 随之改回 `main`。
 
 ---
 

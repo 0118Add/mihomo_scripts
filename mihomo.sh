@@ -3,17 +3,15 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-11-28 11:43:19
+# date   : 2026-11-29 15:07:19
 # author : ChatGPT JK789
 # ver    : 2.6.3
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
 # main / print_header 因入口职责不同各自实现，不参与同步。
-# 仓库结构：两份脚本都在仓库根目录，main 与 beta 分支的目录结构、文件名称完全一致，
-# 正式版与测试版只靠分支区分，不再使用 mihomo/、mihomo_beta/ 之类的重复目录。
-# 脚本通道不写死在代码里：启动时读取 channel.txt（缺省 main），
-# 自更新、重装与版本查询都按该通道取资源，因此 beta 合入 main 时无需改代码。
+# 脚本发布通道固定为 main：自更新、重装与默认配置一律取自 main 分支。
+# mihomo 内核通道（stable / alpha）与脚本发布通道相互独立。
 
 # 必须用 bash 运行：dash/sh 不支持 pipefail、[[ ]] 与进程替换。
 # 该守卫必须早于 set -Eeuo pipefail，否则在 sh 下会先抛出晦涩的 set 报错，
@@ -65,23 +63,18 @@ readonly LOGCLEAN_SERVICE="/etc/systemd/system/mihomo-logclean.service"
 readonly LOGCLEAN_TIMER="/etc/systemd/system/mihomo-logclean.timer"
 readonly LOGCLEAN_PERIODIC="/etc/periodic/daily/mihomo-logclean"
 
-# 仓库地址与脚本通道：通道只在运行期决定，不写死分支，也不随所在分支变化。
+# 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
 readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
 readonly SHELL_REPO="Abcd789JK/mihomo_scripts"
-readonly RELEASE_DEFAULT="main"
-readonly RELEASE_FILE="${ROOT_DIR}/channel.txt"
+readonly REPO_RAW="${REPO_URL}/main"
+readonly CONFIG_URL="${REPO_RAW}/mihomo.yaml"
+readonly SHELL_URL="${REPO_RAW}/mihomo.sh"
+readonly INSTALL_URL="${REPO_RAW}/install.sh"
 readonly MIHOMO_RELEASE="https://github.com/MetaCubeX/mihomo/releases/download"
 readonly MIHOMO_VERSION_URL="${MIHOMO_RELEASE}/Prerelease-Alpha/version.txt"
 readonly MIHOMO_API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
 readonly MIHOMO_API_TAGS="https://api.github.com/repos/MetaCubeX/mihomo/releases/tags"
 readonly WEBUI_URL="https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
-
-# 脚本通道与由它派生的资源地址，统一由 apply_release_channel 在下载任何文件之前填充。
-RELEASE_CHANNEL=""
-REPO_RAW=""
-CONFIG_URL=""
-SHELL_URL=""
-INSTALL_URL=""
 
 readonly MIRRORS=("https://gh-proxy.com" "https://github.boki.moe")
 # 探测顺序以 GitHub 自身可达性为准，Google 仅作通用连通性兜底。
@@ -273,93 +266,6 @@ confirm() { # $1=提示语 $2=默认值
     read_input ans "${COLOR_CYAN}${prompt}${COLOR_RESET} "
     ans=${ans:-$def}
     [[ "$ans" =~ ^[Yy] ]]
-}
-
-# ==================================================
-# 脚本通道（main 正式版 / beta 测试版）
-# ==================================================
-
-# 校验脚本通道取值，只接受 main 与 beta。
-valid_release_channel() { # $1=通道
-    case "${1:-}" in
-        main|beta) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# 脚本通道 → 界面显示名（中文 + 英文代号）。
-release_channel_name() { # $1=通道
-    case "${1:-}" in
-        beta) printf '测试版（beta）' ;;
-        *)    printf '正式版（main）' ;;
-    esac
-}
-
-# 按脚本通道拼出仓库 Raw 地址与该通道下的资源地址。
-# 脚本自身所在分支不参与判断：分支只决定下载到的文件内容，
-# 运行期一切地址都由通道推导，因此 beta 合入 main 时不需要改代码。
-apply_release_channel() { # $1=通道
-    RELEASE_CHANNEL="$1"
-    REPO_RAW="${REPO_URL}/${RELEASE_CHANNEL}"
-    CONFIG_URL="${REPO_RAW}/mihomo.yaml"
-    SHELL_URL="${REPO_RAW}/mihomo.sh"
-    INSTALL_URL="${REPO_RAW}/install.sh"
-}
-
-# 读取已保存的脚本通道。
-# - 文件缺失：旧版本没有该记录，按 main 处理并提示，属于安全迁移（不会跳到测试版）
-# - 文件存在但内容非法：拒绝猜测并返回 1，避免把测试版机器静默拉回正式版
-read_release_channel() {
-    local saved=""
-    if [[ -f "$RELEASE_FILE" ]]; then
-        saved="$( { tr -d '[:space:]' < "$RELEASE_FILE"; } 2>/dev/null || true )"
-    fi
-
-    if valid_release_channel "$saved"; then
-        apply_release_channel "$saved"
-        return 0
-    fi
-
-    if [[ -z "$saved" ]]; then
-        apply_release_channel "$RELEASE_DEFAULT"
-        log_warn "未检测到脚本通道记录，已按$(release_channel_name "$RELEASE_DEFAULT")处理"
-        return 0
-    fi
-
-    # 记录存在但非法：任何自动选择都可能把测试版机器切到正式版（或反之），
-    # 因此停下来交给用户确认，不做静默回退。
-    log_error "脚本通道记录非法：${saved}（应为 main 或 beta）"
-    log_error "文件：${RELEASE_FILE}"
-    return 1
-}
-
-# 保存脚本通道。先写临时文件再原子替换；两者都失败时退化为直接写入，尽量留下正确记录。
-# 仍然失败时按读取端实际会生效的通道报告，不做与事实不符的推断。
-# 写入失败不中断主流程，但必须明确告警，避免下次自更新静默换通道。
-save_release_channel() {
-    local tmp="${RELEASE_FILE}.tmp" saved=""
-
-    # 重定向失败时 bash 会先向 shell 的 stderr 报错，必须先分组再统一丢弃，
-    # 否则终端会出现与自解释告警重复的原始错误行。
-    if ! { printf '%s\n' "$RELEASE_CHANNEL" > "$tmp"; } 2>/dev/null \
-        || ! mv -f -- "$tmp" "$RELEASE_FILE" 2>/dev/null; then
-        rm -f -- "$tmp" 2>/dev/null || true
-        # 同目录重命名受限时直接写入仍可能成功；写坏的内容会被 read_release_channel 拒绝，
-        # 不会变成静默切通道。
-        if ! { printf '%s\n' "$RELEASE_CHANNEL" > "$RELEASE_FILE"; } 2>/dev/null; then
-            saved="$( { tr -d '[:space:]' < "$RELEASE_FILE"; } 2>/dev/null || true )"
-            log_warn "脚本通道保存失败：${RELEASE_FILE}"
-            if valid_release_channel "$saved"; then
-                log_warn "记录仍为$(release_channel_name "$saved")，与本次安装的$(release_channel_name "$RELEASE_CHANNEL")不一致"
-            else
-                log_warn "下次运行将按$(release_channel_name "$RELEASE_DEFAULT")处理"
-            fi
-            log_warn "请手动修正：printf '%s\n' ${RELEASE_CHANNEL} > ${RELEASE_FILE}"
-            return 1
-        fi
-    fi
-    chmod 600 "$RELEASE_FILE" 2>/dev/null || true
-    return 0
 }
 
 # 发行版识别：先按 ID 匹配，再按 ID_LIKE 回退，覆盖各发行版衍生版本。
@@ -1097,7 +1003,7 @@ show_status() {
     fi
     hr
 
-    # 版本更新：内核通道与脚本通道各自独立，按各自真实通道信息着色。
+    # 版本更新：内核通道按内核版本真实信息着色；脚本固定 main，不单独展示通道。
     kv "内核版本" "$software_version"
     if [[ -f "$BIN_FILE" && "$software_version" != "未安装" && "$software_version" != "未知" ]]; then
         if [[ "$(detect_channel "$software_version")" == "alpha" ]]; then
@@ -1109,11 +1015,6 @@ show_status() {
         kv "内核通道" "${COLOR_GRAY}${kernel_chan}${COLOR_RESET}"
     fi
     # 脚本版本不在此展示：菜单页头（print_header）已显示一次。
-    if [[ "$RELEASE_CHANNEL" == 'beta' ]]; then
-        kv "脚本通道" "${COLOR_YELLOW}$(release_channel_name "$RELEASE_CHANNEL")${COLOR_RESET}"
-    else
-        kv "脚本通道" "${COLOR_GREEN}$(release_channel_name "$RELEASE_CHANNEL")${COLOR_RESET}"
-    fi
     kv "脚本更新" "$update_time"
     hr
 
@@ -2304,9 +2205,8 @@ reinstall_mihomo() {
         return 1
     fi
 
-    # 显式传入当前脚本通道：安装脚本据此从同一分支取管理脚本与配套文件，
-    # 重装不会把测试版机器带回正式版，也不会把正式版机器切到测试版。
-    if bash "$tmp" "$RELEASE_CHANNEL"; then
+    # 安装脚本固定从 main 取管理脚本与配套文件，重装不传任何位置参数。
+    if bash "$tmp"; then
         rm -f -- "$tmp"
         # 管理脚本可能已被覆盖，重新加载以避免继续执行旧文件残留
         if [[ -x "$SHELL_FILE" ]]; then
@@ -2803,7 +2703,7 @@ fetch_pinned_commit() {
     command_exists curl || return 1
     command_exists jq || return 1
 
-    api_url="https://api.github.com/repos/${repository}/commits/${RELEASE_CHANNEL}"
+    api_url="https://api.github.com/repos/${repository}/commits/main"
     if ! response="$(http_get "$api_url" 10 30)"; then
         return 1
     fi
@@ -2828,7 +2728,7 @@ update_shell() {
 
     check_network
     log_info "正在检查管理脚本更新..."
-    log_info "当前脚本通道：$(release_channel_name "$RELEASE_CHANNEL")（${RELEASE_CHANNEL}），自更新沿用该通道"
+    log_info "脚本来源：GitHub main 分支，自更新固定使用该分支"
 
     # 候选脚本放在本次创建的私有临时目录中，由 EXIT Trap 统一回收。
     if ! work_dir="$(mktemp -d /tmp/mihomo-update.XXXXXX 2>/dev/null)"; then
@@ -3018,13 +2918,6 @@ main() {
     fi
 
     detect_distro
-
-    # 脚本通道必须在任何下载动作之前确定：菜单、自更新、重装、配置下载都依赖它。
-    # 记录非法时直接退出，不做静默回退，避免把测试版机器切到正式版。
-    if ! read_release_channel; then
-        log_error "请修正 ${RELEASE_FILE}（内容为 main 或 beta），或重新执行安装命令指定通道"
-        exit 1
-    fi
 
     menu
 }

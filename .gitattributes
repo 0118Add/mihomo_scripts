@@ -9,7 +9,7 @@
 * text=auto eol=lf
 
 # 核心脚本：强制 LF（缺一不可，曾在服务器上踩过 bash\r 的坑）
-# 两份脚本都在仓库根目录，main / beta 分支结构一致，没有通道子目录。
+# 两份脚本都在仓库根目录，脚本固定从 main 分支获取，没有通道子目录。
 install.sh       text eol=lf
 mihomo.sh        text eol=lf
 tests/smoke.sh   text eol=lf

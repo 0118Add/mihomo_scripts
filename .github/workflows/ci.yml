@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main]
   pull_request:
-    branches: [main, beta]
+    branches: [main]
   workflow_dispatch:
 
 # 只读权限：CI 不需要写仓库，避免被注入的脚本滥用 GITHUB_TOKEN

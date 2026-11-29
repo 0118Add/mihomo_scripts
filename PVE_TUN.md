@@ -45,17 +45,13 @@ lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 
 ## 三、安装 mihomo
 
-以 root 身份执行，正式版（默认通道，命令不带参数）：
+以 root 身份执行：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
 
-测试版从 `beta` 分支取脚本，并显式带上 `beta` 参数：
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/beta/install.sh) beta
-```
+脚本与配套文件固定从 `main` 分支获取，不提供其他脚本通道。
 
 装完执行 `mihomo` 进入菜单，**10 配置管理 → 1 新增机场订阅** 填入订阅链接。面板地址与密钥在安装结束的横幅里打印，之后可在菜单 **10 → 5** 查看。
 

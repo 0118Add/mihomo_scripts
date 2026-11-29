@@ -3,17 +3,15 @@
 # --------------------------------------------------
 # name   : install.sh
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
-# date   : 2026-11-28 11:43:19
+# date   : 2026-11-29 15:07:19
 # author : ChatGPT JK789
 # ver    : 2.6.3
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
 # main / usage / print_header 因入口职责不同各自实现，不参与同步。
-# 仓库结构：两份脚本都在仓库根目录，main 与 beta 分支的目录结构、文件名称完全一致，
-# 正式版与测试版只靠分支区分，不再使用 mihomo/、mihomo_beta/ 之类的重复目录。
-# 脚本通道由安装参数决定：未指定时默认 main，不读取 channel.txt 作为默认值；
-# channel.txt 只在安装成功后写入，供管理脚本自更新沿用当前通道。
+# 脚本发布通道固定为 main：安装、更新与配套文件一律取自 main 分支。
+# mihomo 内核通道（stable / alpha）与脚本发布通道相互独立，由 --channel 选择。
 
 # 必须用 bash 运行：dash/sh 不支持 pipefail、[[ ]] 与进程替换。
 # 该守卫必须早于 set -Eeuo pipefail，否则在 sh 下会先抛出晦涩的 set 报错，
@@ -57,24 +55,19 @@ readonly SERVICE_SYSTEMD="/etc/systemd/system/mihomo.service"
 readonly SERVICE_OPENRC="/etc/init.d/mihomo"
 readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
 
-# 仓库地址与脚本通道：通道只在运行期决定，不写死分支，也不随所在分支变化。
+# 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
 readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
 readonly SHELL_REPO="Abcd789JK/mihomo_scripts"
-readonly RELEASE_DEFAULT="main"
-readonly RELEASE_FILE="${ROOT_DIR}/channel.txt"
+readonly REPO_RAW="${REPO_URL}/main"
+readonly CONFIG_URL="${REPO_RAW}/mihomo.yaml"
+readonly SERVICE_URL_SYSTEMD="${REPO_RAW}/mihomo.service"
+readonly SERVICE_URL_OPENRC="${REPO_RAW}/mihomo.openrc"
+readonly SHELL_URL="${REPO_RAW}/mihomo.sh"
 readonly MIHOMO_RELEASE="https://github.com/MetaCubeX/mihomo/releases/download"
 readonly MIHOMO_VERSION_URL="${MIHOMO_RELEASE}/Prerelease-Alpha/version.txt"
 readonly MIHOMO_API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
 readonly MIHOMO_API_TAGS="https://api.github.com/repos/MetaCubeX/mihomo/releases/tags"
 readonly WEBUI_URL="https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
-
-# 脚本通道与由它派生的资源地址，统一由 apply_release_channel 在下载任何文件之前填充。
-RELEASE_CHANNEL=""
-REPO_RAW=""
-CONFIG_URL=""
-SERVICE_URL_SYSTEMD=""
-SERVICE_URL_OPENRC=""
-SHELL_URL=""
 
 readonly MIRRORS=("https://gh-proxy.com" "https://github.boki.moe")
 # 探测顺序以 GitHub 自身可达性为准，Google 仅作通用连通性兜底。
@@ -91,7 +84,6 @@ arch=""
 arch_raw=""
 version=""
 channel=""             # 空=未指定（交互询问，默认 stable）；stable=正式版 / alpha=测试版（内核通道）
-release_channel=""     # 空=默认 main（不读历史记录）；main=正式版 / beta=测试版（脚本通道）
 ipv4=""
 use_cdn=false
 url_prefix=""          # 空 = 直连；非空 = 已验证可用的镜像前缀
@@ -336,94 +328,6 @@ sanitize_yaml() {
     v=${v//\\/\\\\}
     v=${v//\"/\\\"}
     printf '%s' "$v"
-}
-
-# ==================================================
-# 脚本通道（main 正式版 / beta 测试版）
-# ==================================================
-
-# 校验脚本通道取值，只接受 main 与 beta。
-valid_release_channel() { # $1=通道
-    case "${1:-}" in
-        main|beta) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# 脚本通道 → 界面显示名（中文 + 英文代号）。
-release_channel_name() { # $1=通道
-    case "${1:-}" in
-        beta) printf '测试版（beta）' ;;
-        *)    printf '正式版（main）' ;;
-    esac
-}
-
-# 按脚本通道拼出仓库 Raw 地址与该通道下的资源地址。
-# 脚本自身所在分支不参与判断：分支只决定下载到的文件内容，
-# 运行期一切地址都由通道推导，因此 beta 合入 main 时不需要改代码。
-apply_release_channel() { # $1=通道
-    RELEASE_CHANNEL="$1"
-    REPO_RAW="${REPO_URL}/${RELEASE_CHANNEL}"
-    CONFIG_URL="${REPO_RAW}/mihomo.yaml"
-    SERVICE_URL_SYSTEMD="${REPO_RAW}/mihomo.service"
-    SERVICE_URL_OPENRC="${REPO_RAW}/mihomo.openrc"
-    SHELL_URL="${REPO_RAW}/mihomo.sh"
-}
-
-# 读取已保存的脚本通道。
-# - 文件缺失：旧版本没有该记录，按 main 处理并提示，属于安全迁移（不会跳到测试版）
-# - 文件存在但内容非法：拒绝猜测并返回 1，避免把测试版机器静默拉回正式版
-read_release_channel() {
-    local saved=""
-    if [[ -f "$RELEASE_FILE" ]]; then
-        saved="$( { tr -d '[:space:]' < "$RELEASE_FILE"; } 2>/dev/null || true )"
-    fi
-
-    if valid_release_channel "$saved"; then
-        apply_release_channel "$saved"
-        return 0
-    fi
-
-    if [[ -z "$saved" ]]; then
-        apply_release_channel "$RELEASE_DEFAULT"
-        log_warn "未检测到脚本通道记录，已按$(release_channel_name "$RELEASE_DEFAULT")处理"
-        return 0
-    fi
-
-    # 记录存在但非法：任何自动选择都可能把测试版机器切到正式版（或反之），
-    # 因此停下来交给用户确认，不做静默回退。
-    log_error "脚本通道记录非法：${saved}（应为 main 或 beta）"
-    log_error "文件：${RELEASE_FILE}"
-    return 1
-}
-
-# 保存脚本通道。先写临时文件再原子替换；两者都失败时退化为直接写入，尽量留下正确记录。
-# 仍然失败时按读取端实际会生效的通道报告，不做与事实不符的推断。
-# 写入失败不中断主流程，但必须明确告警，避免下次自更新静默换通道。
-save_release_channel() {
-    local tmp="${RELEASE_FILE}.tmp" saved=""
-
-    # 重定向失败时 bash 会先向 shell 的 stderr 报错，必须先分组再统一丢弃，
-    # 否则终端会出现与自解释告警重复的原始错误行。
-    if ! { printf '%s\n' "$RELEASE_CHANNEL" > "$tmp"; } 2>/dev/null \
-        || ! mv -f -- "$tmp" "$RELEASE_FILE" 2>/dev/null; then
-        rm -f -- "$tmp" 2>/dev/null || true
-        # 同目录重命名受限时直接写入仍可能成功；写坏的内容会被 read_release_channel 拒绝，
-        # 不会变成静默切通道。
-        if ! { printf '%s\n' "$RELEASE_CHANNEL" > "$RELEASE_FILE"; } 2>/dev/null; then
-            saved="$( { tr -d '[:space:]' < "$RELEASE_FILE"; } 2>/dev/null || true )"
-            log_warn "脚本通道保存失败：${RELEASE_FILE}"
-            if valid_release_channel "$saved"; then
-                log_warn "记录仍为$(release_channel_name "$saved")，与本次安装的$(release_channel_name "$RELEASE_CHANNEL")不一致"
-            else
-                log_warn "下次运行将按$(release_channel_name "$RELEASE_DEFAULT")处理"
-            fi
-            log_warn "请手动修正：printf '%s\n' ${RELEASE_CHANNEL} > ${RELEASE_FILE}"
-            return 1
-        fi
-    fi
-    chmod 600 "$RELEASE_FILE" 2>/dev/null || true
-    return 0
 }
 
 # 发行版识别：先按 ID 匹配，再按 ID_LIKE 回退，覆盖各发行版衍生版本。
@@ -2194,19 +2098,10 @@ install_mihomo() {
         esac
     fi
 
-    # 只在全部步骤成功后记录通道：失败路径不得覆盖原有的通道记录。
-    step "记录脚本通道"
-    if save_release_channel; then
-        log_success "脚本通道：$(release_channel_name "$RELEASE_CHANNEL")"
-    else
-        log_warn "脚本通道未能保存，管理脚本自更新可能无法沿用当前通道"
-    fi
-
     printf '\n'
     hr
     log_success "安装完成"
     kv "安装目录" "$ROOT_DIR"
-    kv "脚本通道" "$(release_channel_name "$RELEASE_CHANNEL")"
     kv "面板地址" "${COLOR_GREEN}$(panel_url)${COLOR_RESET}"
     if [[ -n "$controller_secret" ]]; then
         kv "面板密钥" "${COLOR_GREEN}${controller_secret}${COLOR_RESET}"
@@ -2228,29 +2123,22 @@ usage() {
     cat <<EOF
 mihomo 一键安装脚本 v${SCRIPT_VERSION}
 
-脚本通道（决定安装、更新、重装时从哪个分支取脚本与配套文件）:
-  main  正式版（main，默认）
-  beta  测试版（beta）
+脚本与配套文件固定从 GitHub main 分支获取，不提供其他脚本通道。
 
 安装方式：
 
-  正式版脚本（main，不带参数）：
-    bash <(curl -fsSL ${REPO_URL}/main/install.sh)
-
-  测试版脚本（beta，需显式传 beta）：
-    bash <(curl -fsSL ${REPO_URL}/beta/install.sh) beta
+  bash <(curl -fsSL ${REPO_URL}/main/install.sh)
 
   也可以先下载再执行（curl / wget 有其一即可）：
     curl -fsSL -o install.sh ${REPO_URL}/main/install.sh
     bash install.sh
 
-  国内网络慢可换 jsDelivr CDN（通道规则不变：正式版不传参数，测试版带 beta）：
-    正式版：curl -fsSL -o install.sh https://cdn.jsdelivr.net/gh/${SHELL_REPO}@main/install.sh && bash install.sh
-    测试版：curl -fsSL -o install.sh https://cdn.jsdelivr.net/gh/${SHELL_REPO}@beta/install.sh && bash install.sh beta
+  国内网络慢可换 jsDelivr CDN：
+    curl -fsSL -o install.sh https://cdn.jsdelivr.net/gh/${SHELL_REPO}@main/install.sh && bash install.sh
 
   安装成功后会删除本次运行的 install.sh（源码目录内运行、或管道执行时不会删）。
 
-用法: bash install.sh [main|beta] [选项]
+用法: bash install.sh [选项]
 
 选项:
   -h, --help           显示帮助
@@ -2259,10 +2147,8 @@ mihomo 一键安装脚本 v${SCRIPT_VERSION}
   --channel alpha      安装测试版内核（alpha）
 
 说明:
-  位置参数是脚本通道：显式 main / beta 安装对应通道，省略时默认正式版 main，
-  不读取历史通道记录；非法通道参数直接报错退出。全新安装与覆盖安装规则相同。
-  脚本通道只影响脚本与配套文件从哪个分支获取；--channel 决定安装哪个 mihomo
-  内核版本，两者互不影响。安装成功后才写入通道记录，失败不会覆盖原有记录。
+  脚本与配套文件固定取自 main 分支；--channel 决定安装哪个 mihomo 内核版本，
+  两者互不影响。全新安装与覆盖安装规则相同。
   交互安装未指定 --channel 时会在安装前询问，默认正式版内核（stable）；
   非交互安装直接取 stable。
   安装成功后自动删除本次运行的 install.sh，避免残留；安装失败时保留以便重试。
@@ -2303,13 +2189,9 @@ parse_args() {
                 exit 2
                 ;;
             *)
-                # 位置参数 = 脚本通道（main / beta），只允许出现一次。
-                if [[ -n "$release_channel" ]]; then
-                    log_error "脚本通道只能指定一次（已指定：${release_channel}）"
-                    exit 2
-                fi
-                release_channel="$1"
-                shift
+                log_error "不支持位置参数：$1（脚本固定从 main 分支安装）"
+                usage
+                exit 2
                 ;;
         esac
     done
@@ -2318,13 +2200,6 @@ parse_args() {
         ""|stable|alpha) ;;
         *) die "无效的内核通道：${channel}（可选 stable / alpha）" ;;
     esac
-
-    # 脚本通道必须严格校验：非法值直接拒绝，不猜测、不回退。
-    if [[ -n "$release_channel" ]] && ! valid_release_channel "$release_channel"; then
-        log_error "无效的脚本通道：${release_channel}（可选 main / beta）"
-        usage
-        exit 2
-    fi
 }
 
 # 未通过 --channel 指定且处于交互终端时，询问安装通道。
@@ -2361,14 +2236,7 @@ main() {
     resolve_self_path     # 必须在任何 cd 之前解析 $0，供安装成功后自删除使用
     print_script_header
 
-    # 脚本通道只由命令行参数决定：显式 main/beta 安装对应通道，未指定一律默认 main。
-    # 不再读取 channel.txt 作为默认值，避免覆盖安装时把机器带回上次记录的通道。
-    if [[ -n "$release_channel" ]]; then
-        apply_release_channel "$release_channel"
-    else
-        apply_release_channel "$RELEASE_DEFAULT"
-    fi
-    log_info "脚本通道：$(release_channel_name "$RELEASE_CHANNEL")"
+    log_info "脚本来源：GitHub main 分支"
 
     choose_channel        # 未指定 --channel 时交互询问，默认正式版
     install_mihomo
