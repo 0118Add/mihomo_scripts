@@ -16,7 +16,7 @@ tests/smoke.sh   text eol=lf
 
 # 根目录资源：会被脚本下载到 Linux 后直接使用。
 # mihomo.service 若带 CRLF，systemd 会把 \r 读进路径导致启动失败。
-mihomo.yaml     text eol=lf
+config.yaml     text eol=lf
 mihomo.service  text eol=lf
 mihomo.openrc   text eol=lf
 *.service       text eol=lf

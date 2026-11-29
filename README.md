@@ -36,7 +36,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 mihomo_scripts/
 ├── install.sh              # 一键安装脚本（固定从 main 获取）
 ├── mihomo.sh               # 交互管理脚本（自更新固定使用 main）
-├── mihomo.yaml             # 默认配置（脚本从仓库根目录下载）
+├── config.yaml             # 默认配置模板（脚本从仓库根目录下载）
 ├── mihomo.service          # systemd 单元
 ├── mihomo.openrc           # OpenRC 服务脚本
 ├── PVE_TUN.md              # PVE / LXC 开启 TUN 的图文教程

@@ -27,6 +27,9 @@ config.json
 !*.example.yml
 !config.example.yaml
 !config.example.yml
+# 仓库根目录的 config.yaml 是不含订阅的默认配置模板（由 mihomo.yaml 改名），需随脚本分发；
+# 其余目录的同名文件仍按上面的规则忽略，避免带节点信息的本机配置被提交。
+!/config.yaml
 !docs/examples/
 
 # 订阅链接与节点列表

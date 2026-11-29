@@ -4,6 +4,20 @@
 
 约定：脚本与配套文件固定从 GitHub `main` 分支获取，版本号为三段式 `X.Y.Z`；mihomo 内核另有独立的 `stable` / `alpha` 通道。以下历史条目中出现的 `beta` 通道与 `-beta` 后缀均为当时版本的记录，仅作历史留存，当前版本已不再使用。
 
+## v2.6.5 - 2026-11-29
+
+### 优化
+
+- 默认配置模板由 `mihomo.yaml` 改名为 `config.yaml`，与安装后的运行配置文件同名，命名更直观。
+- `install.sh` / `mihomo.sh` 的 `CONFIG_URL` 同步指向 `config.yaml`，安装与重置配置仍从 `main` 分支下载该模板。
+- `.gitattributes`、`README.md`、`tests/smoke.sh` 中的文件名引用同步更新；`.gitignore` 增加根目录模板例外，继续忽略其他目录含订阅信息的同名文件。
+
+### 测试
+
+- Bash 语法检查通过。
+- ShellCheck 检查通过。
+- 冒烟测试通过。
+
 ## [2.6.4] - 2026-11-29
 
 **移除脚本自身的 Beta 发布通道，安装与自更新统一固定使用 main；mihomo 内核 stable / alpha 通道保持不变。**

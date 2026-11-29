@@ -21,7 +21,7 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT_DIR
 readonly -a FILES=(install.sh mihomo.sh)
-readonly -a ASSETS=(mihomo.yaml mihomo.service mihomo.openrc)
+readonly -a ASSETS=(config.yaml mihomo.service mihomo.openrc)
 
 FAILED=0
 ok()  { printf '  \033[32m[ OK ]\033[0m %s\n' "$*"; }
@@ -137,7 +137,7 @@ for f in "${FILES[@]}"; do
         bad "${f} 资源根未固定为 main 分支"
     fi
     for a in "${ASSETS[@]}"; do
-        if [[ "$a" == "mihomo.yaml" ]] || [[ "$f" == "install.sh" ]]; then
+        if [[ "$a" == "config.yaml" ]] || [[ "$f" == "install.sh" ]]; then
             grep -Fq "\${REPO_RAW}/${a}" "${ROOT_DIR}/${f}" || bad "${f} 未引用根目录资源 ${a}"
         fi
     done

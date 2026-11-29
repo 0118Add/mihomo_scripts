@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-11-29 15:10:22
+# date   : 2026-11-29 15:25:12
 # author : ChatGPT JK789
-# ver    : 2.6.4
+# ver    : 2.6.5
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.4"
+readonly SCRIPT_VERSION="2.6.5"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -67,7 +67,7 @@ readonly LOGCLEAN_PERIODIC="/etc/periodic/daily/mihomo-logclean"
 readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
 readonly SHELL_REPO="Abcd789JK/mihomo_scripts"
 readonly REPO_RAW="${REPO_URL}/main"
-readonly CONFIG_URL="${REPO_RAW}/mihomo.yaml"
+readonly CONFIG_URL="${REPO_RAW}/config.yaml"
 readonly SHELL_URL="${REPO_RAW}/mihomo.sh"
 readonly INSTALL_URL="${REPO_RAW}/install.sh"
 readonly MIHOMO_RELEASE="https://github.com/MetaCubeX/mihomo/releases/download"
