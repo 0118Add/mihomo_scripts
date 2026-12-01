@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-11-29 15:25:12
+# date   : 2026-12-01 15:52:56
 # author : ChatGPT JK789
-# ver    : 2.6.5
+# ver    : 2.6.6
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.5"
+readonly SCRIPT_VERSION="2.6.6"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -130,7 +130,7 @@ setup_colors() {
 # 日志只输出到 stderr、不落盘：屏幕输出是唯一诊断依据，内核日志另由 journalctl 提供；
 # 写 stderr 也避免污染可供管道消费的 stdout。
 log_info() {
-    printf '%s[INFO]%s %s\n' "$COLOR_CYAN" "$COLOR_RESET" "$*" >&2
+    printf '%s[INFO]%s %s\n' "$COLOR_BLUE" "$COLOR_RESET" "$*" >&2
 }
 
 # 输出成功日志；只有操作确认完成并验证成功后才允许调用。
@@ -1119,7 +1119,7 @@ logs_mihomo() {
 }
 
 # 面板鉴权：远程配置不含 secret，而 external-controller 默认监听 0.0.0.0:9090，
-# 不加密钥等于把控制 API 无鉴权暴露到公网，因此是否启用由用户决定。
+# 不加密钥等于把控制 API 无鉴权开放给所有能访问该端口的设备，因此是否启用由用户决定。
 ask_secret() {
     # 非交互（管道安装）时无法询问，默认启用密钥，避免面板无鉴权暴露
     if ! is_interactive; then
@@ -1145,17 +1145,21 @@ warn_secret_disabled() {
     # 通配监听在配置里写作 ::，展示时补回方括号，避免拼成 :::9090
     [[ "$disp" == "::" ]] && disp="[::]"
 
-    log_warn "⚠ 面板未启用密钥"
+    log_warn "面板未启用密钥鉴权"
     case "$host" in
-        ""|0.0.0.0|"::")
-            log_warn "  监听 ${disp}:${port} 覆盖所有网卡，同网段与公网均可直连"
+        ""|0.0.0.0)
+            log_warn "  监听地址 ${disp}:${port}（所有 IPv4 网卡）"
+            ;;
+        "::")
+            log_warn "  监听地址 ${disp}:${port}（所有 IPv6 网卡）"
             ;;
         *)
-            log_warn "  当前仅监听 ${disp}:${port}，实际仅本机可访问"
+            log_warn "  监听地址 ${disp}:${port}（仅该地址）"
             ;;
     esac
-    log_warn "  任何能访问该端口的人都可以修改你的配置。"
-    log_warn "  建议用防火墙限制来源，或改用 SSH 隧道访问。"
+    log_warn "  可访问该端口的设备可能直接管理 mihomo。"
+    log_warn "  公网访问能力取决于防火墙、安全组及网络路由。"
+    log_warn "  建议启用密钥鉴权或限制访问来源。"
 }
 
 # 移除配置中的 secret 行，用于禁用与重新生成。
