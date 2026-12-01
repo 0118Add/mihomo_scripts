@@ -3,11 +3,13 @@
 #          只有版本号真正升高时才创建 annotated Tag 并在同一次运行内创建 Release；
 #          另可手动补建历史 Tag 的 Release。正文直接取自该 Tag 自带的 CHANGELOG.md 对应章节。
 # usage  : 自动发布 —— 升版（mihomo.sh SCRIPT_VERSION + CHANGELOG.md）→ git push origin main
-#          补建历史版 —— Actions → Release → tag=v2.6.3（默认不设为 Latest）
+#          重试当前版 —— Actions → Release → mode=retry（不填版本号，只读 main 的 SCRIPT_VERSION）
+#          补建历史版 —— Actions → Release → mode=backfill + tag=v2.6.3（默认不设为 Latest）
 # 说明   : 版本号唯一来源是 mihomo.sh 的 readonly SCRIPT_VERSION（只解析、不执行）；
 #          CHANGELOG.md 是唯一正式版本说明来源，本工作流只读不写；
 #          从不覆盖、移动或删除已有 Tag；同一 Tag 已有 Release 时跳过；
-#          手动入口只接受已存在的 Tag，不提供手填新版本号直接发布的模式。
+#          Tag 创建幂等：不存在则创建，已存在且指向本次目标提交则复用，其余一律安全失败；
+#          手动入口不提供手填新版本号直接发布的模式。
 
 name: Release
 
@@ -18,12 +20,20 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      tag:
-        description: '补建历史版本：已存在的正式 Tag，例如 v2.6.3'
+      mode:
+        description: '操作类型：retry=重试当前 main 版本；backfill=补建已存在的历史 Tag'
         required: true
+        type: choice
+        default: 'retry'
+        options:
+          - retry
+          - backfill
+      tag:
+        description: '仅 backfill 需要：已存在的正式 Tag，例如 v2.6.3'
+        required: false
         type: string
       make_latest:
-        description: '是否将该历史版本设为 Latest（默认 false）'
+        description: '仅 backfill 生效：是否将该历史版本设为 Latest（默认 false）'
         required: false
         type: choice
         default: 'false'
@@ -59,6 +69,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           GITHUB_SHA: ${{ github.sha }}
+          INPUT_MODE: ${{ inputs.mode }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
@@ -130,6 +141,27 @@ jobs:
                 echo "::error::版本降级：${OLD} → ${VERSION}，不允许创建 Tag 或 Release"
                 exit 1
               fi
+            fi
+          elif [ "${INPUT_MODE:-retry}" = "retry" ]; then
+            MODE="retry"
+            # 1) 执行来源必须是 main：从其他分支或标签触发一律拒绝
+            if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+              echo "::error::手动重试只能从 main 分支触发（当前 ${GITHUB_REF:-未知}），已终止"
+              exit 1
+            fi
+            # 2) 检出提交必须就是 origin/main 的最新提交，避免用旧代码重发
+            git fetch --no-tags origin main
+            head="$(git rev-parse HEAD)"
+            if [ "$head" != "$(git rev-parse origin/main)" ]; then
+              echo "::error::当前检出（${head:0:7}）不是 origin/main 最新提交，请重新触发"
+              exit 1
+            fi
+            # 3) 版本仍只从 SCRIPT_VERSION 解析，不做前后版本比较
+            VERSION="$(read_version "$head")" || exit 1
+            TAG="v$VERSION"
+            REASON="手动重试当前 main 版本 ${VERSION}（不比较版本升降）"
+            if [ -n "${INPUT_TAG:-}" ]; then
+              echo "::warning::retry 模式忽略 tag 输入（${INPUT_TAG}），版本始终取自 SCRIPT_VERSION"
             fi
           else
             MODE="backfill"
@@ -235,7 +267,8 @@ jobs:
           # 放在建 Tag 之前：既做重复发布判断，也作为发布凭据/网络的预检，
           # 避免 token 或网络异常时先打出无法回收的 Tag
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
-          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+          code="$(curl -sS --connect-timeout 10 --max-time 30 \
+            -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -255,10 +288,11 @@ jobs:
               ;;
           esac
 
-      - name: 创建并推送 annotated Tag（仅版本升高的 push）
+      - name: 创建或复用 annotated Tag（push 升版 / 手动重试，幂等）
         id: createtag
-        if: steps.target.outputs.mode == 'push' && steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
+        if: steps.target.outputs.mode != 'backfill' && steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
+          MODE: ${{ steps.target.outputs.mode }}
           TAG: ${{ steps.target.outputs.tag }}
           VERSION: ${{ steps.target.outputs.version }}
           GITHUB_SHA: ${{ github.sha }}
@@ -266,64 +300,128 @@ jobs:
         run: |
           set -euo pipefail
 
+          # 状态输出：成功或失败都只写一次，供 Summary 按真实结果归因
+          STAGE="changelog"
+          TAG_STATE="none"
+          TAG_READY="false"
+          COMMIT=""
+          TAG_OBJECT=""
+          emit() {
+            {
+              echo "tag_stage=$STAGE"
+              echo "tag_state=$TAG_STATE"
+              echo "tag_ready=$TAG_READY"
+              echo "commit=$COMMIT"
+              echo "tag_object=$TAG_OBJECT"
+            } >> "$GITHUB_OUTPUT"
+          }
+          fail() {
+            echo "::error::$*"
+            emit
+            exit 1
+          }
+
           # 1) CHANGELOG 必须存在且唯一命中该版本章节，否则不得创建 Tag
           rc=0
           awk -v ver="$VERSION" -f "$PROG" CHANGELOG.md > "$RUNNER_TEMP/precheck.md" || rc=$?
           case "$rc" in
             0) ;;
-            3) echo "::error::CHANGELOG.md 中没有 $VERSION 的章节，禁止创建 Tag"
-               exit 1 ;;
-            4) echo "::error::CHANGELOG.md 中 $VERSION 章节出现多次，无法确定发布内容，禁止创建 Tag"
-               exit 1 ;;
-            *) echo "::error::解析 CHANGELOG.md 失败（rc=$rc）"
-               exit 1 ;;
+            3) fail "CHANGELOG.md 中没有 $VERSION 的章节，禁止创建 Tag" ;;
+            4) fail "CHANGELOG.md 中 $VERSION 章节出现多次，无法确定发布内容，禁止创建 Tag" ;;
+            *) fail "解析 CHANGELOG.md 失败（rc=$rc）" ;;
           esac
           if [ "$(grep -cv '^[[:space:]]*$' "$RUNNER_TEMP/precheck.md" || true)" -lt 2 ]; then
-            echo "::error::$VERSION 的 CHANGELOG 章节没有实际内容，禁止创建 Tag"
-            exit 1
+            fail "$VERSION 的 CHANGELOG 章节没有实际内容，禁止创建 Tag"
           fi
 
-          # 2) Tag 不得已存在（本地与远程都查），确保永不覆盖或移动已有 Tag
-          if git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null; then
-            echo "::error::本地已存在 Tag $TAG，禁止覆盖或移动已有 Tag"
-            exit 1
-          fi
-          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
-            echo "::error::远程已存在 Tag $TAG，禁止覆盖或移动已有 Tag"
-            exit 1
-          fi
-
-          # 3) 当前检出必须就是触发本次工作的 main 提交，且仍在 main 历史中
+          # 2) 目标提交校验：push 必须是触发提交，retry 必须是 origin/main 最新提交
+          STAGE="identity"
           git fetch --no-tags origin main
           head="$(git rev-parse HEAD)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "::error::当前检出（${head:0:7}）不是本次 main 提交（${GITHUB_SHA:0:7}），请重新运行"
-            exit 1
+          if [ "$MODE" = "push" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            fail "当前检出（${head:0:7}）不是本次 main 提交（${GITHUB_SHA:0:7}），请重新运行"
+          fi
+          if [ "$MODE" = "retry" ] && [ "$head" != "$(git rev-parse origin/main)" ]; then
+            fail "当前检出（${head:0:7}）已不是 origin/main 最新提交，请重新触发"
           fi
           if ! git merge-base --is-ancestor "$head" origin/main; then
-            echo "::error::提交 ${head:0:7} 不在 main 分支历史中，已终止"
-            exit 1
+            fail "提交 ${head:0:7} 不在 main 分支历史中，已终止"
           fi
 
-          # 4) 创建 annotated Tag 并推送，全程不使用 --force
-          git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              tag -a "$TAG" -m "release: mihomo_scripts $VERSION" "$head"
-          if ! git push origin "refs/tags/$TAG"; then
-            echo "::error::Tag $TAG 推送失败，已停止发布（未创建 Release）"
-            exit 1
+          # 3) Tag 状态：本地与远程分别查证，任何冲突都安全失败，绝不覆盖 / 移动 / 删除
+          STAGE="state"
+          local_exists=0
+          local_obj=""
+          if git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null; then
+            local_exists=1
+            local_obj="$(git rev-parse "refs/tags/$TAG")"
+          fi
+          if ! remote_lines="$(git ls-remote --tags origin "refs/tags/$TAG")"; then
+            fail "无法查询远程 Tag $TAG（网络或权限异常），已终止"
+          fi
+          remote_obj="$(printf '%s\n' "$remote_lines" \
+            | awk -v r="refs/tags/$TAG" '$2==r {print $1; exit}')"
+          remote_peeled="$(printf '%s\n' "$remote_lines" \
+            | awk -v r="refs/tags/$TAG^{}" '$2==r {print $1; exit}')"
+          if [ -z "$remote_peeled" ]; then remote_peeled="$remote_obj"; fi
+          remote_exists=0
+          if [ -n "$remote_obj" ]; then remote_exists=1; fi
+
+          if [ "$local_exists" -eq 0 ] && [ "$remote_exists" -eq 0 ]; then
+            # 3A 双方都不存在 → 创建 annotated Tag 并推送，全程不使用 --force
+            STAGE="push"
+            if ! git -c user.name='github-actions[bot]' \
+                     -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                     tag -a "$TAG" -m "release: mihomo_scripts $VERSION" "$head"; then
+              fail "创建本地 Tag $TAG 失败，已停止发布（未创建 Release）"
+            fi
+            if ! git push origin "refs/tags/$TAG"; then
+              fail "Tag $TAG 推送失败，已停止发布（未创建 Release）"
+            fi
+            # 校验远程确实指向同一 Tag 对象（annotated 对象，不是提交）
+            STAGE="verify"
+            local_obj="$(git rev-parse "refs/tags/$TAG")"
+            remote_obj="$(git ls-remote --tags origin "refs/tags/$TAG" \
+              | awk -v r="refs/tags/$TAG" '$2==r {print $1; exit}')"
+            if [ "$remote_obj" != "$local_obj" ]; then
+              fail "远程 Tag 校验失败（远程=$remote_obj 本地=$local_obj），禁止继续发布"
+            fi
+            TAG_STATE="created"
+          elif [ "$local_exists" -eq 1 ] && [ "$remote_exists" -eq 0 ]; then
+            # 3B 本地有、远程无 → 状态不一致，安全失败，不做任何推送
+            fail "本地存在 Tag $TAG（${local_obj:0:7}）但远程不存在，状态不一致，已终止"
+          elif [ "$local_exists" -eq 0 ] && [ "$remote_exists" -eq 1 ]; then
+            # 3C 远程有、本地无 → 只读取回该 Tag，不重建也不覆盖
+            if [ "$remote_peeled" != "$head" ]; then
+              fail "远程 Tag $TAG 指向 ${remote_peeled:0:7}，与本次目标提交 ${head:0:7} 不同，禁止覆盖或移动"
+            fi
+            git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+            local_obj="$(git rev-parse "refs/tags/$TAG")"
+            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$head" ]; then
+              fail "取回的 Tag $TAG 与本次目标提交 ${head:0:7} 不一致，已终止"
+            fi
+            TAG_STATE="reused"
+          else
+            # 3D 双方都存在 → 提交与对象都必须一致，否则视为冲突
+            local_peeled="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            if [ "$local_peeled" != "$head" ] || [ "$remote_peeled" != "$head" ]; then
+              fail "Tag $TAG 已指向其他提交（本地 ${local_peeled:0:7} / 远程 ${remote_peeled:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
+            fi
+            if [ "$local_obj" != "$remote_obj" ]; then
+              fail "Tag $TAG 提交相同但对象不一致（本地=$local_obj 远程=$remote_obj），视为冲突，已终止"
+            fi
+            if [ "$(git cat-file -t "refs/tags/$TAG")" != "tag" ]; then
+              echo "::warning::已有 Tag $TAG 不是 annotated Tag，按现状复用，不重建"
+            fi
+            TAG_STATE="reused"
           fi
 
-          # 5) 校验远程确实指向同一 Tag 对象（annotated 对象，不是提交）
-          remote_obj="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
-          local_obj="$(git rev-parse "refs/tags/$TAG")"
-          if [ "$remote_obj" != "$local_obj" ]; then
-            echo "::error::远程 Tag 校验失败（远程=$remote_obj 本地=$local_obj）"
-            exit 1
-          fi
-
-          echo "commit=$head" >> "$GITHUB_OUTPUT"
-          echo "已创建并推送 annotated Tag $TAG -> ${head:0:7}"
+          STAGE="done"
+          TAG_READY="true"
+          COMMIT="$head"
+          TAG_OBJECT="$(git rev-parse "refs/tags/$TAG")"
+          emit
+          echo "Tag $TAG 状态=$TAG_STATE，指向 ${head:0:7}"
 
       - name: 检出目标 Tag 的代码快照
         id: snapshot
@@ -387,12 +485,44 @@ jobs:
         if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
           MODE: ${{ steps.target.outputs.mode }}
+          VERSION: ${{ steps.target.outputs.version }}
           INPUT_LATEST: ${{ inputs.make_latest }}
         run: |
           set -euo pipefail
-          # 自动检测到版本升高的发布固定 Latest；补建历史版本必须显式选择 true 才生效
+
+          # 三段式数值比较（忽略前导零）：$1 是否不低于 $2
+          ver_ge() {
+            local -a a b
+            local i
+            IFS=. read -r -a a <<<"$1"
+            IFS=. read -r -a b <<<"$2"
+            for i in 0 1 2; do
+              if (( 10#${a[$i]} > 10#${b[$i]} )); then return 0; fi
+              if (( 10#${a[$i]} < 10#${b[$i]} )); then return 1; fi
+            done
+            return 0
+          }
+
+          # push 升版固定 Latest；retry 不低于现有最高正式 Tag 才设 Latest；
+          # backfill 必须显式选择 true 才生效
           case "$MODE" in
             push) LATEST="true" ;;
+            retry)
+              if ! tags="$(git ls-remote --tags origin 'refs/tags/v*')"; then
+                echo "::warning::无法读取远程 Tag 列表，Latest 保守设为 false"
+                LATEST="false"
+              else
+                highest="$(printf '%s\n' "$tags" \
+                  | awk -F'refs/tags/' '{print $2}' | sed 's/\^{}$//' \
+                  | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^v//' \
+                  | sort -V | tail -1 || true)"
+                if [ -z "$highest" ] || ver_ge "$VERSION" "$highest"; then
+                  LATEST="true"
+                else
+                  LATEST="false"
+                  echo "::notice::目标版本 $VERSION 低于现有最高正式版本 $highest，Latest 保持 false"
+                fi
+              fi ;;
             *) case "${INPUT_LATEST:-false}" in
                  true) LATEST="true" ;;
                  *)    LATEST="false" ;;
@@ -427,7 +557,10 @@ jobs:
           EXISTS: ${{ steps.check.outputs.exists }}
           LATEST: ${{ steps.latest.outputs.latest }}
           COMMIT: ${{ steps.snapshot.outputs.commit }}
-          NEWTAG: ${{ steps.createtag.outputs.commit }}
+          TAG_STATE: ${{ steps.createtag.outputs.tag_state }}
+          TAG_STAGE: ${{ steps.createtag.outputs.tag_stage }}
+          TAG_READY: ${{ steps.createtag.outputs.tag_ready }}
+          TAG_OBJECT: ${{ steps.createtag.outputs.tag_object }}
           C_TARGET: ${{ steps.target.conclusion }}
           C_PROG: ${{ steps.prog.conclusion }}
           C_TAGCHECK: ${{ steps.tagcheck.conclusion }}
@@ -439,41 +572,140 @@ jobs:
           C_PUBLISH: ${{ steps.publish.conclusion }}
         run: |
           set -euo pipefail
+          MODE_LABEL="自动发布（push main）"
+          case "${MODE:-}" in
+            retry)    MODE_LABEL="手动重试当前 main 版本" ;;
+            backfill) MODE_LABEL="手动补建历史 Tag" ;;
+          esac
           {
             printf '### Release %s\n\n' "$JOB_STATUS"
-            printf -- '- 模式：%s\n' "${MODE:-未解析}"
+            printf -- '- 触发方式：%s\n' "$MODE_LABEL"
             if [ -n "${TAG:-}" ]; then
               printf -- '- Tag：%s（版本 %s）\n' "$TAG" "${VERSION:-}"
             fi
             if [ -n "${REASON:-}" ]; then
               printf -- '- 判定：%s\n' "$REASON"
             fi
-            if [ "$JOB_STATUS" != "success" ]; then
-              failed=""
-              for s in "解析事件与版本=${C_TARGET:-}" "准备提取程序=${C_PROG:-}" \
-                       "校验历史 Tag=${C_TAGCHECK:-}" "检查 Release=${C_CHECK:-}" \
-                       "创建并推送 Tag=${C_CREATETAG:-}" "检出 Tag 快照=${C_SNAPSHOT:-}" \
-                       "提取 CHANGELOG=${C_NOTES:-}" "Latest 策略=${C_LATEST:-}" \
-                       "创建 Release=${C_PUBLISH:-}"; do
-                c="${s#*=}"
-                case "$c" in
-                  success|skipped|"") ;;
-                  *) failed="${failed:+$failed、}${s%%=*}（$c）" ;;
-                esac
-              done
-              printf -- '- 失败步骤：%s\n' "${failed:-见上方日志}"
-              printf -- '- 处理：未创建或未修改任何已有 Tag / Release；修复后可直接重新推送或重新运行\n'
-            elif [ "${ACTION:-}" = "skip" ]; then
-              printf -- '- 结果：已跳过，未创建 Tag 或 Release\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$JOB_STATUS" = "success" ]; then
+            if [ "${ACTION:-}" = "skip" ]; then
+              printf -- '- 结果：已跳过，未创建 Tag 或 Release\n' >> "$GITHUB_STEP_SUMMARY"
             elif [ "${EXISTS:-}" = "true" ]; then
-              printf -- '- 结果：该 Tag 已有 Release，本次跳过，未修改正文、未移动 Tag\n'
+              printf -- '- 结果：该 Tag 已有 Release，本次跳过，未修改正文、未移动 Tag\n' >> "$GITHUB_STEP_SUMMARY"
+            elif [ "${MODE:-}" = "backfill" ]; then
+              {
+                printf -- '- 结果：历史 Release 补建完成\n'
+                printf -- '- Tag：%s（历史已存在，本次未创建、未移动）\n' "$TAG"
+                printf -- '- 代码快照：%s（读取该 Tag 自身的 CHANGELOG.md）\n' "${COMMIT:-}"
+                printf -- '- 正文来源：CHANGELOG.md 对应版本章节\n'
+                printf -- '- make_latest：%s\n' "${LATEST:-false}"
+              } >> "$GITHUB_STEP_SUMMARY"
             else
-              printf -- '- 结果：已创建并发布\n'
-              if [ -n "${NEWTAG:-}" ]; then
-                printf -- '- 新建 Tag：%s -> %s\n' "$TAG" "$NEWTAG"
-              fi
-              printf -- '- 代码快照：%s（读取该 Tag 自身的 CHANGELOG.md）\n' "$COMMIT"
-              printf -- '- 正文来源：CHANGELOG.md 对应版本章节\n'
-              printf -- '- make_latest：%s\n' "$LATEST"
+              case "${TAG_STATE:-}" in
+                created) TAG_DESC="本次新建 annotated Tag" ;;
+                reused)  TAG_DESC="已存在，本次复用，未修改" ;;
+                *)       TAG_DESC="状态未记录" ;;
+              esac
+              {
+                printf -- '- 结果：已创建并发布 Release\n'
+                printf -- '- Tag：%s（%s，Tag 对象 %s）\n' "$TAG" "$TAG_DESC" "${TAG_OBJECT:0:7}"
+                printf -- '- 代码快照：%s（读取该 Tag 自身的 CHANGELOG.md）\n' "${COMMIT:-}"
+                printf -- '- 正文来源：CHANGELOG.md 对应版本章节\n'
+                printf -- '- make_latest：%s\n' "${LATEST:-}"
+              } >> "$GITHUB_STEP_SUMMARY"
             fi
+            exit 0
+          fi
+
+          # 失败：按真实失败步骤归因，并如实说明 Tag / Release 的实际状态
+          failed=""
+          for s in "解析事件与版本=${C_TARGET:-}" "准备提取程序=${C_PROG:-}" \
+                   "校验历史 Tag=${C_TAGCHECK:-}" "检查 Release=${C_CHECK:-}" \
+                   "创建或复用 Tag=${C_CREATETAG:-}" "检出 Tag 快照=${C_SNAPSHOT:-}" \
+                   "提取 CHANGELOG=${C_NOTES:-}" "Latest 策略=${C_LATEST:-}" \
+                   "创建 Release=${C_PUBLISH:-}"; do
+            c="${s#*=}"
+            case "$c" in
+              success|skipped|"") ;;
+              *) failed="${failed:+$failed、}${s%%=*}（$c）" ;;
+            esac
+          done
+
+          if [ "${C_TARGET:-}" = "failure" ]; then
+            CAUSE="解析事件与版本（触发来源、版本格式或 Tag 名不合法）"
+            STATE="未创建 Tag，未创建 Release"
+            HANDLE="修复后重新推送；若版本未变化，请使用「重试当前 main 版本」入口"
+          elif [ "${C_PROG:-}" = "failure" ]; then
+            CAUSE="准备 CHANGELOG 提取程序"
+            STATE="未创建 Tag，未创建 Release"
+            HANDLE="见上方日志"
+          elif [ "${C_TAGCHECK:-}" = "failure" ]; then
+            CAUSE="补建 Tag 校验（Tag 不存在或不属于 main 历史）"
+            STATE="未创建、未修改任何 Tag；未创建 Release"
+            HANDLE="确认该 Tag 已推送到远程且属于 main 历史后重试"
+          elif [ "${C_CHECK:-}" = "failure" ]; then
+            CAUSE="查询 Release（鉴权、网络或请求超时）"
+            STATE="未创建 Tag，未创建 Release"
+            HANDLE="确认 token 权限与网络后重试"
+          elif [ "${C_CREATETAG:-}" = "failure" ]; then
+            case "${TAG_STAGE:-}" in
+              changelog)
+                CAUSE="CHANGELOG 校验未通过"
+                STATE="Tag ${TAG:-} 未创建；未创建 Release"
+                HANDLE="补齐该版本的 CHANGELOG 章节后，使用「重试当前 main 版本」入口继续发布" ;;
+              identity)
+                CAUSE="目标提交校验未通过"
+                STATE="Tag ${TAG:-} 未创建；未创建 Release"
+                HANDLE="确认 main 最新提交后重新触发" ;;
+              state)
+                CAUSE="Tag 状态校验未通过（本地/远程不一致、对象不一致或指向其他提交）"
+                STATE="未创建、未移动、未覆盖任何 Tag；未创建 Release"
+                HANDLE="人工核对本地与远程 Tag 后再决定处理方式，工作流不会覆盖或移动已有 Tag" ;;
+              push)
+                CAUSE="Tag 创建或推送失败"
+                STATE="远程未确认 Tag ${TAG:-} 存在；未创建 Release"
+                HANDLE="修复后使用「重试当前 main 版本」入口，届时按幂等规则处理" ;;
+              verify)
+                CAUSE="Tag 远程对象校验不一致"
+                STATE="Tag ${TAG:-} 已推送但校验不一致；未创建 Release"
+                HANDLE="先人工核对远程 Tag，禁止重复创建或强制推送" ;;
+              *)
+                CAUSE="Tag 步骤失败（详见日志）"
+                STATE="Tag 状态未确认；未创建 Release"
+                HANDLE="按日志确认远程 Tag 状态后，使用「重试当前 main 版本」入口" ;;
+            esac
+          elif [ "${MODE:-}" = "backfill" ]; then
+            CAUSE="补建 Release 失败"
+            STATE="Tag ${TAG:-} 为历史已存在 Tag，本次未创建、未移动；Release 未创建"
+            HANDLE="修复后重新运行补建入口，已有 Tag 不会被改动"
+          elif [ "${TAG_READY:-}" = "true" ]; then
+            if [ "${C_SNAPSHOT:-}" = "failure" ]; then
+              CAUSE="检出 Tag 代码快照失败"
+            elif [ "${C_NOTES:-}" = "failure" ]; then
+              CAUSE="从该 Tag 的 CHANGELOG 提取章节失败"
+            elif [ "${C_LATEST:-}" = "failure" ]; then
+              CAUSE="计算 Latest 策略失败"
+            elif [ "${C_PUBLISH:-}" = "failure" ]; then
+              CAUSE="创建 Release 失败"
+            else
+              CAUSE="Tag 之后的步骤失败（详见日志）"
+            fi
+            if [ "${TAG_STATE:-}" = "created" ]; then
+              TAG_DESC="本次新建"
+            else
+              TAG_DESC="已存在，本次复用"
+            fi
+            STATE="Tag ${TAG:-} 已存在且未被修改（${TAG_DESC}，Tag 对象 ${TAG_OBJECT:0:7}）；Release 未创建"
+            HANDLE="Tag 已经存在且未被修改，请使用「重试当前 main 版本」入口继续发布，不要再次尝试创建 Tag"
+          else
+            CAUSE="发布流程失败（详见日志）"
+            STATE="Tag / Release 状态未确认"
+            HANDLE="按日志确认实际状态后重试"
+          fi
+          {
+            printf -- '- 失败原因：%s\n' "$CAUSE"
+            printf -- '- 实际状态：%s\n' "$STATE"
+            printf -- '- 处理建议：%s\n' "$HANDLE"
+            printf -- '- 失败步骤：%s\n' "${failed:-见上方日志}"
           } >> "$GITHUB_STEP_SUMMARY"
