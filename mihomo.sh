@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-01 15:52:56
+# date   : 2026-12-01 16:17:25
 # author : ChatGPT JK789
-# ver    : 2.6.6
+# ver    : 2.6.7
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.6"
+readonly SCRIPT_VERSION="2.6.7"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -110,6 +110,7 @@ COLOR_GREEN=''
 COLOR_YELLOW=''
 COLOR_BLUE=''
 COLOR_CYAN=''
+COLOR_BRIGHT_CYAN=''
 COLOR_GRAY=''
 
 # 根据终端能力和 NO_COLOR 初始化颜色。
@@ -123,6 +124,7 @@ setup_colors() {
         COLOR_YELLOW=$'\033[33m'
         COLOR_BLUE=$'\033[34m'
         COLOR_CYAN=$'\033[36m'
+        COLOR_BRIGHT_CYAN=$'\033[96m'
         COLOR_GRAY=$'\033[90m'
     fi
 }
@@ -1030,7 +1032,8 @@ show_status() {
         kv "本机IPv6" "${COLOR_GRAY}无${COLOR_RESET}"
     fi
     if [[ -f "$CONFIG_FILE" ]]; then
-        kv "面板地址" "${COLOR_BLUE}$(panel_url)${COLOR_RESET}"
+        # 面板地址标签仍为青色（kv 统一），URL 本身用亮青色以便阅读；正常字重，不加粗、不加下划线
+        kv "面板地址" "${COLOR_BRIGHT_CYAN}$(panel_url)${COLOR_RESET}"
     else
         kv "面板地址" "${COLOR_GRAY}未安装${COLOR_RESET}"
     fi

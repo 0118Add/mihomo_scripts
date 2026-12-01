@@ -1,40 +1,29 @@
 # name   : .github/workflows/release.yml
-# desc   : 正式版本发布：推送 vX.Y.Z Tag 自动发布；也可手动发布新版本（自动建 annotated Tag）
-#          或补建历史版本。Release 正文直接取自该 Tag 自带的 CHANGELOG.md 对应版本章节。
-# usage  : 自动发布新版本 —— git push origin v2.6.6
-#          手动发布新版本 —— Actions → Release → mode=new，version=2.6.6
-#          手动补建历史版 —— Actions → Release → mode=backfill，tag=v2.6.3
-# 说明   : CHANGELOG.md 是唯一正式版本说明来源，本工作流只读不写；
+# desc   : 正式版本自动发布：推送 main 后比较前后两次提交的 SCRIPT_VERSION，
+#          只有版本号真正升高时才创建 annotated Tag 并在同一次运行内创建 Release；
+#          另可手动补建历史 Tag 的 Release。正文直接取自该 Tag 自带的 CHANGELOG.md 对应章节。
+# usage  : 自动发布 —— 升版（mihomo.sh SCRIPT_VERSION + CHANGELOG.md）→ git push origin main
+#          补建历史版 —— Actions → Release → tag=v2.6.3（默认不设为 Latest）
+# 说明   : 版本号唯一来源是 mihomo.sh 的 readonly SCRIPT_VERSION（只解析、不执行）；
+#          CHANGELOG.md 是唯一正式版本说明来源，本工作流只读不写；
 #          从不覆盖、移动或删除已有 Tag；同一 Tag 已有 Release 时跳过；
-#          手动建 Tag 后在同一次运行内直接发布，不依赖 GITHUB_TOKEN 再次触发 push 工作流。
+#          手动入口只接受已存在的 Tag，不提供手填新版本号直接发布的模式。
 
 name: Release
 
 on:
   push:
-    tags:
-      # 仅匹配正式版本 vX.Y.Z，v2.6.6-beta、v2.6.6.1 等不会触发
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    branches:
+      # 只监听 main：版本变化由前后提交的 SCRIPT_VERSION 比较得出，不再依赖 Tag 推送事件
+      - main
   workflow_dispatch:
     inputs:
-      mode:
-        description: '发布模式：new=发布新版本（自动创建 Tag）；backfill=补建已有 Tag'
-        required: true
-        type: choice
-        default: 'new'
-        options:
-          - new
-          - backfill
-      version:
-        description: 'new 模式必填：版本号，不含 v，例如 2.6.6'
-        required: false
-        type: string
       tag:
-        description: 'backfill 模式必填：已存在的 Tag，例如 v2.6.3'
-        required: false
+        description: '补建历史版本：已存在的正式 Tag，例如 v2.6.3'
+        required: true
         type: string
       make_latest:
-        description: 'backfill 是否设为 Latest（默认 false；new 与自动发布固定 true）'
+        description: '是否将该历史版本设为 Latest（默认 false）'
         required: false
         type: choice
         default: 'false'
@@ -42,11 +31,11 @@ on:
           - 'false'
           - 'true'
 
-# 创建 Release 与推送 Tag 需要写权限；GITHUB_TOKEN 仅在本工作流内有效，不引入 PAT
+# 创建 Tag 与 Release 需要写权限；GITHUB_TOKEN 仅在本工作流内有效，不引入 PAT
 permissions:
   contents: write
 
-# 发布串行执行：防止同一版本并发建 Tag / 建 Release，也避免 Latest 指针互相覆盖
+# 发布串行执行：防止并发建 Tag / 建 Release，也避免 Latest 指针互相覆盖
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
@@ -56,51 +45,97 @@ jobs:
     name: publish release
     runs-on: ubuntu-latest
     steps:
-      - name: 检出 main（含全部历史与 Tag）
+      - name: 检出代码（含全部历史与 Tag）
         uses: actions/checkout@v4
         with:
-          # 固定检出 main：新版本必须基于 main 最新提交，补建时再单独切到目标 Tag
-          ref: main
+          # push 事件固定检出触发提交（Tag 必须指向它）；手动补建时检出 main 再切到目标 Tag
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
           fetch-depth: 0
           fetch-tags: true
 
-      - name: 解析模式与目标
+      - name: 解析事件与版本变化
         id: target
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_MODE: ${{ inputs.mode }}
-          INPUT_VERSION: ${{ inputs.version }}
+          BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
+          # 版本号唯一来源：mihomo.sh 的 readonly SCRIPT_VERSION。
+          # 只用 git show 读取源文件文本，不执行、不 source 脚本；缺失 / 重复 / 格式错误一律报错。
+          read_version() { # $1=提交 → 输出版本号
+            local rev="$1" src raw n val
+            if ! src="$(git show "${rev}:mihomo.sh" 2>/dev/null)"; then
+              echo "::error::无法读取提交 ${rev:0:7} 中的 mihomo.sh，不能猜测版本号" >&2
+              return 1
+            fi
+            raw="$(printf '%s\n' "$src" \
+              | grep -E '^[[:space:]]*readonly[[:space:]]+SCRIPT_VERSION=' || true)"
+            n="$(printf '%s' "$raw" | grep -c . || true)"
+            if [ "${n:-0}" -eq 0 ]; then
+              echo "::error::提交 ${rev:0:7} 的 mihomo.sh 中没有 readonly SCRIPT_VERSION 定义" >&2
+              return 1
+            fi
+            if [ "${n:-0}" -gt 1 ]; then
+              echo "::error::提交 ${rev:0:7} 的 mihomo.sh 中 SCRIPT_VERSION 定义有 ${n} 处，必须恰好 1 处" >&2
+              return 1
+            fi
+            val="$(printf '%s' "$raw" \
+              | sed -E 's/^[[:space:]]*readonly[[:space:]]+SCRIPT_VERSION="([^"]*)".*$/\1/')"
+            if ! printf '%s' "$val" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+              echo "::error::提交 ${rev:0:7} 的 SCRIPT_VERSION 格式错误（${val}），只接受正式版本 X.Y.Z" >&2
+              return 1
+            fi
+            printf '%s' "$val"
+          }
+
+          # 三段式数值比较（忽略前导零）：$1 是否高于 $2
+          ver_gt() {
+            local -a a b
+            local i
+            IFS=. read -r -a a <<<"$1"
+            IFS=. read -r -a b <<<"$2"
+            for i in 0 1 2; do
+              if (( 10#${a[$i]} > 10#${b[$i]} )); then return 0; fi
+              if (( 10#${a[$i]} < 10#${b[$i]} )); then return 1; fi
+            done
+            return 1
+          }
+
+          ACTION="publish"
+          REASON=""
+
           if [ "$EVENT_NAME" = "push" ]; then
             MODE="push"
-            TAG="$REF_NAME"
-            if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
-              echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
-              exit 1
-            fi
-            VERSION="${TAG#v}"
-          elif [ "${INPUT_MODE:-new}" = "new" ]; then
-            MODE="new"
-            VERSION="${INPUT_VERSION:-}"
-            VERSION="${VERSION#v}"
-            if [ -z "$VERSION" ]; then
-              echo "::error::new 模式必须填写 version（例如 2.6.6）"
-              exit 1
-            fi
-            if ! printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
-              echo "::error::版本号必须是三段式 X.Y.Z：$VERSION"
-              exit 1
-            fi
+            # 本次提交必须能读出合法版本号，否则不能猜测
+            VERSION="$(read_version "$GITHUB_SHA")" || exit 1
             TAG="v$VERSION"
+
+            # before 为全零（新建分支 / 首次推送）或对象不可达（历史被改写）时，无法比较版本，不自动发布
+            if [[ ! "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+              || [[ "$BEFORE_SHA" =~ ^0+$ ]] \
+              || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              ACTION="skip"
+              REASON="before 提交不可用（首次推送或 before SHA 无效），不自动创建 Tag 或 Release"
+            else
+              OLD="$(read_version "$BEFORE_SHA")" || exit 1
+              if [ "$VERSION" = "$OLD" ]; then
+                ACTION="skip"
+                REASON="SCRIPT_VERSION 未变化（${OLD}），普通提交不发布"
+              elif ver_gt "$VERSION" "$OLD"; then
+                REASON="SCRIPT_VERSION ${OLD} → ${VERSION}"
+              else
+                echo "::error::版本降级：${OLD} → ${VERSION}，不允许创建 Tag 或 Release"
+                exit 1
+              fi
+            fi
           else
             MODE="backfill"
             TAG="${INPUT_TAG:-}"
             if [ -z "$TAG" ]; then
-              echo "::error::backfill 模式必须填写 tag（例如 v2.6.3）"
+              echo "::error::补建历史版本必须填写已存在的 Tag（例如 v2.6.3）"
               exit 1
             fi
             if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
@@ -108,17 +143,27 @@ jobs:
               exit 1
             fi
             VERSION="${TAG#v}"
+            REASON="手动补建历史 Tag"
           fi
 
           {
             echo "mode=$MODE"
+            echo "action=$ACTION"
             echo "tag=$TAG"
             echo "version=$VERSION"
+            echo "reason=$REASON"
           } >> "$GITHUB_OUTPUT"
-          echo "模式=$MODE  Tag=$TAG  版本=$VERSION"
+          echo "模式=$MODE  动作=$ACTION  Tag=$TAG  版本=$VERSION"
+          if [ -n "$REASON" ]; then
+            echo "原因=$REASON"
+          fi
+          if [ "$ACTION" = "skip" ]; then
+            echo "::notice::$REASON"
+          fi
 
       - name: 准备 CHANGELOG 提取程序
         id: prog
+        if: steps.target.outputs.action == 'publish'
         run: |
           set -euo pipefail
           PROG="$RUNNER_TEMP/extract-section.awk"
@@ -129,40 +174,41 @@ jobs:
           # 退出码：0=唯一命中，3=没有匹配，4=出现多个匹配（必须报错，不能任取其一）
           cat > "$PROG" <<'AWK'
           function norm(line,   s) {
-            if (line !~ /^## /) { return "" }
-            s = line
-            sub(/^##[[:space:]]+/, "", s)
-            sub(/^v/, "", s)
-            sub(/^\[/, "", s)
-            sub(/\].*$/, "", s)
-            sub(/[[:space:]].*$/, "", s)
-            sub(/-.*$/, "", s)
-            return s
+              if (line !~ /^## /) { return "" }
+              s = line
+              sub(/^##[[:space:]]+/, "", s)
+              sub(/^v/, "", s)
+              sub(/^\[/, "", s)
+              sub(/\].*$/, "", s)
+              sub(/[[:space:]].*$/, "", s)
+              sub(/-.*$/, "", s)
+              return s
           }
           {
-            if ($0 ~ /^## /) {
-              if (norm($0) == ver) {
-                hits++
-                if (hits == 1) { capture = 1; print $0; next }
-                capture = 0
-                next
+              if ($0 ~ /^## /) {
+                  if (norm($0) == ver) {
+                      hits++
+                      if (hits == 1) { capture = 1; print $0; next }
+                      capture = 0
+                      next
+                  }
+                  capture = 0
+                  next
               }
-              capture = 0
-              next
-            }
-            if (capture) print
+              if (capture) print
           }
           END {
-            if (hits == 0) { exit 3 }
-            if (hits > 1) { exit 4 }
+              if (hits == 0) { exit 3 }
+              if (hits > 1) { exit 4 }
           }
           AWK
           test -s "$PROG"
           echo "prog=$PROG" >> "$GITHUB_OUTPUT"
           echo "提取程序已生成"
 
-      - name: 校验已有 Tag 存在且属于 main
-        if: steps.target.outputs.mode != 'new'
+      - name: 校验已有 Tag 存在且属于 main（仅补建）
+        id: tagcheck
+        if: steps.target.outputs.mode == 'backfill'
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
@@ -180,6 +226,7 @@ jobs:
 
       - name: 检查 Release 是否已存在
         id: check
+        if: steps.target.outputs.action == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.target.outputs.tag }}
@@ -203,17 +250,18 @@ jobs:
               echo "Tag $TAG 尚无 Release，准备创建"
               ;;
             *)
-              echo "::error::查询 Release 失败，HTTP $code"
+              echo "::error::查询 Release 失败，HTTP $code（401/403 为鉴权失败），不继续创建"
               exit 1
               ;;
           esac
 
-      - name: 创建并推送 annotated Tag（仅 new 模式）
+      - name: 创建并推送 annotated Tag（仅版本升高的 push）
         id: createtag
-        if: steps.target.outputs.mode == 'new' && steps.check.outputs.exists == 'false'
+        if: steps.target.outputs.mode == 'push' && steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
           TAG: ${{ steps.target.outputs.tag }}
           VERSION: ${{ steps.target.outputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
           PROG: ${{ steps.prog.outputs.prog }}
         run: |
           set -euo pipefail
@@ -245,12 +293,15 @@ jobs:
             exit 1
           fi
 
-          # 3) 必须基于当前 main 最新提交
+          # 3) 当前检出必须就是触发本次工作的 main 提交，且仍在 main 历史中
           git fetch --no-tags origin main
-          base="$(git rev-parse origin/main)"
           head="$(git rev-parse HEAD)"
-          if [ "$base" != "$head" ]; then
-            echo "::error::当前检出不是 main 最新提交（HEAD=${head:0:7}，origin/main=${base:0:7}），请重新运行"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::error::当前检出（${head:0:7}）不是本次 main 提交（${GITHUB_SHA:0:7}），请重新运行"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$head" origin/main; then
+            echo "::error::提交 ${head:0:7} 不在 main 分支历史中，已终止"
             exit 1
           fi
 
@@ -258,7 +309,10 @@ jobs:
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               tag -a "$TAG" -m "release: mihomo_scripts $VERSION" "$head"
-          git push origin "refs/tags/$TAG"
+          if ! git push origin "refs/tags/$TAG"; then
+            echo "::error::Tag $TAG 推送失败，已停止发布（未创建 Release）"
+            exit 1
+          fi
 
           # 5) 校验远程确实指向同一 Tag 对象（annotated 对象，不是提交）
           remote_obj="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
@@ -273,7 +327,7 @@ jobs:
 
       - name: 检出目标 Tag 的代码快照
         id: snapshot
-        if: steps.check.outputs.exists == 'false'
+        if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
@@ -292,7 +346,7 @@ jobs:
 
       - name: 从 CHANGELOG.md 提取对应版本章节
         id: notes
-        if: steps.check.outputs.exists == 'false'
+        if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
           TAG: ${{ steps.target.outputs.tag }}
           VERSION: ${{ steps.target.outputs.version }}
@@ -330,14 +384,15 @@ jobs:
 
       - name: 确定 Latest 策略
         id: latest
+        if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         env:
           MODE: ${{ steps.target.outputs.mode }}
           INPUT_LATEST: ${{ inputs.make_latest }}
         run: |
           set -euo pipefail
-          # 新版本（自动推送或手动 new）默认 Latest；补建历史版本必须显式选择 true 才生效
+          # 自动检测到版本升高的发布固定 Latest；补建历史版本必须显式选择 true 才生效
           case "$MODE" in
-            new|push) LATEST="true" ;;
+            push) LATEST="true" ;;
             *) case "${INPUT_LATEST:-false}" in
                  true) LATEST="true" ;;
                  *)    LATEST="false" ;;
@@ -347,7 +402,8 @@ jobs:
           echo "make_latest：$LATEST"
 
       - name: 创建并发布 Release
-        if: steps.check.outputs.exists == 'false'
+        id: publish
+        if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.target.outputs.tag }}
@@ -359,30 +415,65 @@ jobs:
           make_latest: ${{ steps.latest.outputs.latest }}
 
       - name: 结果汇总
-        if: success()
+        id: summary
+        if: always()
         env:
+          JOB_STATUS: ${{ job.status }}
           MODE: ${{ steps.target.outputs.mode }}
+          ACTION: ${{ steps.target.outputs.action }}
+          REASON: ${{ steps.target.outputs.reason }}
           TAG: ${{ steps.target.outputs.tag }}
           VERSION: ${{ steps.target.outputs.version }}
           EXISTS: ${{ steps.check.outputs.exists }}
           LATEST: ${{ steps.latest.outputs.latest }}
           COMMIT: ${{ steps.snapshot.outputs.commit }}
           NEWTAG: ${{ steps.createtag.outputs.commit }}
+          C_TARGET: ${{ steps.target.conclusion }}
+          C_PROG: ${{ steps.prog.conclusion }}
+          C_TAGCHECK: ${{ steps.tagcheck.conclusion }}
+          C_CHECK: ${{ steps.check.conclusion }}
+          C_CREATETAG: ${{ steps.createtag.conclusion }}
+          C_SNAPSHOT: ${{ steps.snapshot.conclusion }}
+          C_NOTES: ${{ steps.notes.conclusion }}
+          C_LATEST: ${{ steps.latest.conclusion }}
+          C_PUBLISH: ${{ steps.publish.conclusion }}
         run: |
           set -euo pipefail
           {
-            printf '### Release %s\n\n' "$TAG"
-            printf -- '- 模式：%s\n' "$MODE"
-            printf -- '- 版本：%s\n' "$VERSION"
-            if [ -n "${NEWTAG:-}" ]; then
-              printf -- '- 新建 Tag：%s -> %s\n' "$TAG" "$NEWTAG"
+            printf '### Release %s\n\n' "$JOB_STATUS"
+            printf -- '- 模式：%s\n' "${MODE:-未解析}"
+            if [ -n "${TAG:-}" ]; then
+              printf -- '- Tag：%s（版本 %s）\n' "$TAG" "${VERSION:-}"
             fi
-            if [ "$EXISTS" = "true" ]; then
+            if [ -n "${REASON:-}" ]; then
+              printf -- '- 判定：%s\n' "$REASON"
+            fi
+            if [ "$JOB_STATUS" != "success" ]; then
+              failed=""
+              for s in "解析事件与版本=${C_TARGET:-}" "准备提取程序=${C_PROG:-}" \
+                       "校验历史 Tag=${C_TAGCHECK:-}" "检查 Release=${C_CHECK:-}" \
+                       "创建并推送 Tag=${C_CREATETAG:-}" "检出 Tag 快照=${C_SNAPSHOT:-}" \
+                       "提取 CHANGELOG=${C_NOTES:-}" "Latest 策略=${C_LATEST:-}" \
+                       "创建 Release=${C_PUBLISH:-}"; do
+                c="${s#*=}"
+                case "$c" in
+                  success|skipped|"") ;;
+                  *) failed="${failed:+$failed、}${s%%=*}（$c）" ;;
+                esac
+              done
+              printf -- '- 失败步骤：%s\n' "${failed:-见上方日志}"
+              printf -- '- 处理：未创建或未修改任何已有 Tag / Release；修复后可直接重新推送或重新运行\n'
+            elif [ "${ACTION:-}" = "skip" ]; then
+              printf -- '- 结果：已跳过，未创建 Tag 或 Release\n'
+            elif [ "${EXISTS:-}" = "true" ]; then
               printf -- '- 结果：该 Tag 已有 Release，本次跳过，未修改正文、未移动 Tag\n'
             else
               printf -- '- 结果：已创建并发布\n'
+              if [ -n "${NEWTAG:-}" ]; then
+                printf -- '- 新建 Tag：%s -> %s\n' "$TAG" "$NEWTAG"
+              fi
               printf -- '- 代码快照：%s（读取该 Tag 自身的 CHANGELOG.md）\n' "$COMMIT"
               printf -- '- 正文来源：CHANGELOG.md 对应版本章节\n'
+              printf -- '- make_latest：%s\n' "$LATEST"
             fi
-            printf -- '- make_latest：%s\n' "$LATEST"
           } >> "$GITHUB_STEP_SUMMARY"
