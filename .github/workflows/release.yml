@@ -1,9 +1,12 @@
 # name   : .github/workflows/release.yml
-# desc   : 推送正式版本 Tag（vX.Y.Z）后自动创建并发布 GitHub Release，Release Notes 由 GitHub 自动生成；
-#          支持手动为已有 Tag 补建 Release；同一 Tag 已有 Release 时跳过，不覆盖正文、不移动 Tag。
-# usage  : 自动 —— git push origin v2.6.6
-#          手动 —— Actions → Release → Run workflow，输入已存在的 Tag
-# 说明   : 只发布正式版本，不处理预发布后缀；项目固定单一 main 分支，不涉及 work / beta 发布流程。
+# desc   : 正式版本发布：推送 vX.Y.Z Tag 自动发布；也可手动发布新版本（自动建 annotated Tag）
+#          或补建历史版本。Release 正文直接取自该 Tag 自带的 CHANGELOG.md 对应版本章节。
+# usage  : 自动发布新版本 —— git push origin v2.6.6
+#          手动发布新版本 —— Actions → Release → mode=new，version=2.6.6
+#          手动补建历史版 —— Actions → Release → mode=backfill，tag=v2.6.3
+# 说明   : CHANGELOG.md 是唯一正式版本说明来源，本工作流只读不写；
+#          从不覆盖、移动或删除已有 Tag；同一 Tag 已有 Release 时跳过；
+#          手动建 Tag 后在同一次运行内直接发布，不依赖 GITHUB_TOKEN 再次触发 push 工作流。
 
 name: Release
 
@@ -14,18 +17,38 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
-      tag:
-        description: '已存在的正式版本 Tag，例如 v2.6.6'
+      mode:
+        description: '发布模式：new=发布新版本（自动创建 Tag）；backfill=补建已有 Tag'
         required: true
+        type: choice
+        default: 'new'
+        options:
+          - new
+          - backfill
+      version:
+        description: 'new 模式必填：版本号，不含 v，例如 2.6.6'
+        required: false
         type: string
+      tag:
+        description: 'backfill 模式必填：已存在的 Tag，例如 v2.6.3'
+        required: false
+        type: string
+      make_latest:
+        description: 'backfill 是否设为 Latest（默认 false；new 与自动发布固定 true）'
+        required: false
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
 
-# 创建 Release 需要写权限；GITHUB_TOKEN 仅在本工作流内有效
+# 创建 Release 与推送 Tag 需要写权限；GITHUB_TOKEN 仅在本工作流内有效，不引入 PAT
 permissions:
   contents: write
 
-# 同一 Tag 的发布串行执行，避免并发的重复创建；不取消进行中的发布
+# 发布串行执行：防止同一版本并发建 Tag / 建 Release，也避免 Latest 指针互相覆盖
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -33,61 +56,137 @@ jobs:
     name: publish release
     runs-on: ubuntu-latest
     steps:
-      - name: 检出代码（含全部历史与 Tag）
+      - name: 检出 main（含全部历史与 Tag）
         uses: actions/checkout@v4
         with:
+          # 固定检出 main：新版本必须基于 main 最新提交，补建时再单独切到目标 Tag
+          ref: main
           fetch-depth: 0
           fetch-tags: true
 
-      - name: 解析并校验 Tag
-        id: tag
+      - name: 解析模式与目标
+        id: target
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG="$INPUT_TAG"
-          else
+          if [ "$EVENT_NAME" = "push" ]; then
+            MODE="push"
             TAG="$REF_NAME"
+            if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+              echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+          elif [ "${INPUT_MODE:-new}" = "new" ]; then
+            MODE="new"
+            VERSION="${INPUT_VERSION:-}"
+            VERSION="${VERSION#v}"
+            if [ -z "$VERSION" ]; then
+              echo "::error::new 模式必须填写 version（例如 2.6.6）"
+              exit 1
+            fi
+            if ! printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+              echo "::error::版本号必须是三段式 X.Y.Z：$VERSION"
+              exit 1
+            fi
+            TAG="v$VERSION"
+          else
+            MODE="backfill"
+            TAG="${INPUT_TAG:-}"
+            if [ -z "$TAG" ]; then
+              echo "::error::backfill 模式必须填写 tag（例如 v2.6.3）"
+              exit 1
+            fi
+            if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+              echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
+              exit 1
+            fi
+            VERSION="${TAG#v}"
           fi
 
-          # 只接受正式版本 vX.Y.Z，拒绝预发布、带前缀或任意分支名
-          if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
-            echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
-            exit 1
-          fi
+          {
+            echo "mode=$MODE"
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+          echo "模式=$MODE  Tag=$TAG  版本=$VERSION"
 
-          # 手动触发时必须指向一个真实存在的 Tag，不存在则不创建任何发布
+      - name: 准备 CHANGELOG 提取程序
+        id: prog
+        run: |
+          set -euo pipefail
+          PROG="$RUNNER_TEMP/extract-section.awk"
+          # 章节标题在历史上有三种写法，归一化后按版本号精确比对，避免前缀误匹配（如 2.6.35）：
+          #   ## [2.6.5] - 2026-11-29        带方括号（当前 main 的写法）
+          #   ## v2.6.5 - 2026-11-29         无方括号带 v 前缀（v2.6.5 Tag 内的写法）
+          #   ## [2.6.3-beta] - 2026-11-28   带预发布后缀（v2.6.3 Tag 内的写法）
+          # 退出码：0=唯一命中，3=没有匹配，4=出现多个匹配（必须报错，不能任取其一）
+          cat > "$PROG" <<'AWK'
+          function norm(line,   s) {
+            if (line !~ /^## /) { return "" }
+            s = line
+            sub(/^##[[:space:]]+/, "", s)
+            sub(/^v/, "", s)
+            sub(/^\[/, "", s)
+            sub(/\].*$/, "", s)
+            sub(/[[:space:]].*$/, "", s)
+            sub(/-.*$/, "", s)
+            return s
+          }
+          {
+            if ($0 ~ /^## /) {
+              if (norm($0) == ver) {
+                hits++
+                if (hits == 1) { capture = 1; print $0; next }
+                capture = 0
+                next
+              }
+              capture = 0
+              next
+            }
+            if (capture) print
+          }
+          END {
+            if (hits == 0) { exit 3 }
+            if (hits > 1) { exit 4 }
+          }
+          AWK
+          test -s "$PROG"
+          echo "prog=$PROG" >> "$GITHUB_OUTPUT"
+          echo "提取程序已生成"
+
+      - name: 校验已有 Tag 存在且属于 main
+        if: steps.target.outputs.mode != 'new'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
           if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" > /dev/null; then
             echo "::error::仓库中不存在 Tag $TAG，请确认已推送该 Tag"
             exit 1
           fi
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "目标 Tag：$TAG"
-
-      - name: 校验 Tag 位于 main 历史
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          set -euo pipefail
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "refs/tags/$TAG" origin/main; then
             echo "::error::Tag $TAG 不在 main 分支历史中；项目固定从 main 发布，已终止"
             exit 1
           fi
-          echo "Tag $TAG 属于 main 历史，可以发布"
+          echo "Tag $TAG 存在且属于 main 历史"
 
       - name: 检查 Release 是否已存在
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
+          # 放在建 Tag 之前：既做重复发布判断，也作为发布凭据/网络的预检，
+          # 避免 token 或网络异常时先打出无法回收的 Tag
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
           code="$(curl -sS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $GH_TOKEN" \
@@ -109,30 +208,181 @@ jobs:
               ;;
           esac
 
+      - name: 创建并推送 annotated Tag（仅 new 模式）
+        id: createtag
+        if: steps.target.outputs.mode == 'new' && steps.check.outputs.exists == 'false'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
+          PROG: ${{ steps.prog.outputs.prog }}
+        run: |
+          set -euo pipefail
+
+          # 1) CHANGELOG 必须存在且唯一命中该版本章节，否则不得创建 Tag
+          rc=0
+          awk -v ver="$VERSION" -f "$PROG" CHANGELOG.md > "$RUNNER_TEMP/precheck.md" || rc=$?
+          case "$rc" in
+            0) ;;
+            3) echo "::error::CHANGELOG.md 中没有 $VERSION 的章节，禁止创建 Tag"
+               exit 1 ;;
+            4) echo "::error::CHANGELOG.md 中 $VERSION 章节出现多次，无法确定发布内容，禁止创建 Tag"
+               exit 1 ;;
+            *) echo "::error::解析 CHANGELOG.md 失败（rc=$rc）"
+               exit 1 ;;
+          esac
+          if [ "$(grep -cv '^[[:space:]]*$' "$RUNNER_TEMP/precheck.md" || true)" -lt 2 ]; then
+            echo "::error::$VERSION 的 CHANGELOG 章节没有实际内容，禁止创建 Tag"
+            exit 1
+          fi
+
+          # 2) Tag 不得已存在（本地与远程都查），确保永不覆盖或移动已有 Tag
+          if git rev-parse --verify --quiet "refs/tags/$TAG" > /dev/null; then
+            echo "::error::本地已存在 Tag $TAG，禁止覆盖或移动已有 Tag"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            echo "::error::远程已存在 Tag $TAG，禁止覆盖或移动已有 Tag"
+            exit 1
+          fi
+
+          # 3) 必须基于当前 main 最新提交
+          git fetch --no-tags origin main
+          base="$(git rev-parse origin/main)"
+          head="$(git rev-parse HEAD)"
+          if [ "$base" != "$head" ]; then
+            echo "::error::当前检出不是 main 最新提交（HEAD=${head:0:7}，origin/main=${base:0:7}），请重新运行"
+            exit 1
+          fi
+
+          # 4) 创建 annotated Tag 并推送，全程不使用 --force
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$TAG" -m "release: mihomo_scripts $VERSION" "$head"
+          git push origin "refs/tags/$TAG"
+
+          # 5) 校验远程确实指向同一 Tag 对象（annotated 对象，不是提交）
+          remote_obj="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
+          local_obj="$(git rev-parse "refs/tags/$TAG")"
+          if [ "$remote_obj" != "$local_obj" ]; then
+            echo "::error::远程 Tag 校验失败（远程=$remote_obj 本地=$local_obj）"
+            exit 1
+          fi
+
+          echo "commit=$head" >> "$GITHUB_OUTPUT"
+          echo "已创建并推送 annotated Tag $TAG -> ${head:0:7}"
+
+      - name: 检出目标 Tag 的代码快照
+        id: snapshot
+        if: steps.check.outputs.exists == 'false'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # 必须读取该 Tag 自身的 CHANGELOG.md，而不是 main 当前版本
+          git -c advice.detachedHead=false checkout --detach "refs/tags/$TAG"
+
+          expected="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          actual="$(git rev-parse HEAD)"
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::检出结果与 Tag $TAG 指向的提交不一致（期望 $expected，实际 $actual）"
+            exit 1
+          fi
+          echo "commit=$actual" >> "$GITHUB_OUTPUT"
+          echo "已在 ${actual:0:7} 上读取该 Tag 自带的 CHANGELOG.md"
+
+      - name: 从 CHANGELOG.md 提取对应版本章节
+        id: notes
+        if: steps.check.outputs.exists == 'false'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
+          PROG: ${{ steps.prog.outputs.prog }}
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/release-notes.md"
+
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::Tag $TAG 对应的提交中没有 CHANGELOG.md，无法生成发布说明"
+            exit 1
+          fi
+
+          rc=0
+          awk -v ver="$VERSION" -f "$PROG" CHANGELOG.md > "$NOTES" || rc=$?
+          case "$rc" in
+            0) ;;
+            3) echo "::error::在 Tag $TAG 的 CHANGELOG.md 中找不到版本 $VERSION 的章节，已终止（不发布空白或错误说明）"
+               exit 1 ;;
+            4) echo "::error::版本 $VERSION 的章节在 Tag $TAG 的 CHANGELOG.md 中出现多次，无法确定发布内容，已终止"
+               exit 1 ;;
+            *) echo "::error::提取 CHANGELOG 章节失败，退出码 $rc"
+               exit 1 ;;
+          esac
+
+          # 只有标题没有正文视为无效章节
+          body_lines="$(grep -cv '^[[:space:]]*$' "$NOTES" || true)"
+          if [ "${body_lines:-0}" -lt 2 ]; then
+            echo "::error::版本 $VERSION 的章节没有实际内容，已终止"
+            exit 1
+          fi
+
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+          echo "已提取 $VERSION 章节，非空行 $body_lines，共 $(wc -l < "$NOTES") 行"
+
+      - name: 确定 Latest 策略
+        id: latest
+        env:
+          MODE: ${{ steps.target.outputs.mode }}
+          INPUT_LATEST: ${{ inputs.make_latest }}
+        run: |
+          set -euo pipefail
+          # 新版本（自动推送或手动 new）默认 Latest；补建历史版本必须显式选择 true 才生效
+          case "$MODE" in
+            new|push) LATEST="true" ;;
+            *) case "${INPUT_LATEST:-false}" in
+                 true) LATEST="true" ;;
+                 *)    LATEST="false" ;;
+               esac ;;
+          esac
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "make_latest：$LATEST"
+
       - name: 创建并发布 Release
         if: steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: mihomo_scripts ${{ steps.tag.outputs.tag }}
-          # 由 GitHub 依据提交与已有 Tag 自动分类生成，不依赖 gh CLI，也不手写正文
-          generate_release_notes: true
+          tag_name: ${{ steps.target.outputs.tag }}
+          name: mihomo_scripts ${{ steps.target.outputs.tag }}
+          # 正文直接使用该 Tag 自带的 CHANGELOG.md 章节，不使用自动生成的提交记录 Notes
+          body_path: ${{ steps.notes.outputs.notes }}
           draft: false
           prerelease: false
-          make_latest: true
+          make_latest: ${{ steps.latest.outputs.latest }}
 
       - name: 结果汇总
         if: success()
         env:
-          TAG: ${{ steps.tag.outputs.tag }}
+          MODE: ${{ steps.target.outputs.mode }}
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
           EXISTS: ${{ steps.check.outputs.exists }}
+          LATEST: ${{ steps.latest.outputs.latest }}
+          COMMIT: ${{ steps.snapshot.outputs.commit }}
+          NEWTAG: ${{ steps.createtag.outputs.commit }}
         run: |
           set -euo pipefail
           {
             printf '### Release %s\n\n' "$TAG"
-            if [ "$EXISTS" = "true" ]; then
-              printf '该 Tag 已有 Release，本次跳过，未修改正文、未移动 Tag。\n'
-            else
-              printf '已创建并发布 Release，Release Notes 由 GitHub 自动生成。\n'
+            printf -- '- 模式：%s\n' "$MODE"
+            printf -- '- 版本：%s\n' "$VERSION"
+            if [ -n "${NEWTAG:-}" ]; then
+              printf -- '- 新建 Tag：%s -> %s\n' "$TAG" "$NEWTAG"
             fi
+            if [ "$EXISTS" = "true" ]; then
+              printf -- '- 结果：该 Tag 已有 Release，本次跳过，未修改正文、未移动 Tag\n'
+            else
+              printf -- '- 结果：已创建并发布\n'
+              printf -- '- 代码快照：%s（读取该 Tag 自身的 CHANGELOG.md）\n' "$COMMIT"
+              printf -- '- 正文来源：CHANGELOG.md 对应版本章节\n'
+            fi
+            printf -- '- make_latest：%s\n' "$LATEST"
           } >> "$GITHUB_STEP_SUMMARY"
