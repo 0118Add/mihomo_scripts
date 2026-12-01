@@ -361,9 +361,6 @@ jobs:
           fi
           remote_obj="$(printf '%s\n' "$remote_lines" \
             | awk -v r="refs/tags/$TAG" '$2==r {print $1; exit}')"
-          remote_peeled="$(printf '%s\n' "$remote_lines" \
-            | awk -v r="refs/tags/$TAG^{}" '$2==r {print $1; exit}')"
-          if [ -z "$remote_peeled" ]; then remote_peeled="$remote_obj"; fi
           remote_exists=0
           if [ -n "$remote_obj" ]; then remote_exists=1; fi
 
@@ -391,24 +388,25 @@ jobs:
             # 3B 本地有、远程无 → 状态不一致，安全失败，不做任何推送
             fail "本地存在 Tag $TAG（${local_obj:0:7}）但远程不存在，状态不一致，已终止"
           elif [ "$local_exists" -eq 0 ] && [ "$remote_exists" -eq 1 ]; then
-            # 3C 远程有、本地无 → 只读取回该 Tag，不重建也不覆盖
-            if [ "$remote_peeled" != "$head" ]; then
-              fail "远程 Tag $TAG 指向 ${remote_peeled:0:7}，与本次目标提交 ${head:0:7} 不同，禁止覆盖或移动"
-            fi
+            # 3C 远程有、本地无 → 只读取回该 Tag（不带 --force），再按对象与提交校验
             git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
             local_obj="$(git rev-parse "refs/tags/$TAG")"
-            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$head" ]; then
-              fail "取回的 Tag $TAG 与本次目标提交 ${head:0:7} 不一致，已终止"
+            if [ "$local_obj" != "$remote_obj" ]; then
+              fail "取回的 Tag $TAG 与远程对象不一致（取回=$local_obj 远程=$remote_obj），已终止"
+            fi
+            remote_commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            if [ "$remote_commit" != "$head" ]; then
+              fail "远程 Tag $TAG 已指向其他提交（${remote_commit:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
             fi
             TAG_STATE="reused"
           else
-            # 3D 双方都存在 → 提交与对象都必须一致，否则视为冲突
+            # 3D 双方都存在 → 对象必须完全一致；对象一致即指向同一提交，无需依赖 peeled 引用
             local_peeled="$(git rev-parse "refs/tags/$TAG^{commit}")"
-            if [ "$local_peeled" != "$head" ] || [ "$remote_peeled" != "$head" ]; then
-              fail "Tag $TAG 已指向其他提交（本地 ${local_peeled:0:7} / 远程 ${remote_peeled:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
+            if [ "$local_peeled" != "$head" ]; then
+              fail "Tag $TAG 已指向其他提交（${local_peeled:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
             fi
             if [ "$local_obj" != "$remote_obj" ]; then
-              fail "Tag $TAG 提交相同但对象不一致（本地=$local_obj 远程=$remote_obj），视为冲突，已终止"
+              fail "Tag $TAG 本地与远程对象不一致（本地=$local_obj 远程=$remote_obj），视为冲突，已终止"
             fi
             if [ "$(git cat-file -t "refs/tags/$TAG")" != "tag" ]; then
               echo "::warning::已有 Tag $TAG 不是 annotated Tag，按现状复用，不重建"
@@ -660,7 +658,7 @@ jobs:
                 HANDLE="确认 main 最新提交后重新触发" ;;
               state)
                 CAUSE="Tag 状态校验未通过（本地/远程不一致、对象不一致或指向其他提交）"
-                STATE="未创建、未移动、未覆盖任何 Tag；未创建 Release"
+                STATE="未创建、未移动、未覆盖任何远程 Tag；未创建 Release"
                 HANDLE="人工核对本地与远程 Tag 后再决定处理方式，工作流不会覆盖或移动已有 Tag" ;;
               push)
                 CAUSE="Tag 创建或推送失败"
