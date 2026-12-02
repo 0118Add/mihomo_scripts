@@ -15,6 +15,11 @@ pidfile="/run/mihomo.pid"
 
 command_background=true
 
+# supervise-daemon 默认把子进程的 stdout / stderr 丢到 /dev/null，必须显式重定向，
+# 否则日志为空、菜单「查看日志」无从可看。两路输出合并写入同一文件，卸载时一并清理。
+output_log="/var/log/mihomo.log"
+error_log="/var/log/mihomo.log"
+
 depend() {
     need net
     after net

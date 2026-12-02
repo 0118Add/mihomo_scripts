@@ -3,7 +3,7 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-02 08:54:32
+# date   : 2026-12-02 09:36:06
 # author : ChatGPT JK789
 # ver    : 2.6.7
 # --------------------------------------------------
@@ -55,9 +55,10 @@ readonly SHELL_FILE="/usr/bin/mihomo"
 readonly SERVICE_SYSTEMD="/etc/systemd/system/mihomo.service"
 readonly SERVICE_OPENRC="/etc/init.d/mihomo"
 readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
-# 本脚本不写日志文件：屏幕输出与 journalctl 的内核日志就是全部诊断依据。
-# 早期版本曾用定时任务与 /var/log/mihomo.log 记录自身日志，下面这些路径仅为卸载时清理残留而保留。
-readonly LEGACY_LOG_FILE="/var/log/mihomo.log"
+# 本脚本不写日志文件：屏幕输出与内核日志就是全部诊断依据。
+# systemd 由 journald 收集内核日志；OpenRC 由 mihomo.openrc 重定向到 /var/log/mihomo.log
+# （supervise-daemon 不会自动捕获子进程输出），该文件在卸载时一并清理。
+readonly OPENRC_LOG_FILE="/var/log/mihomo.log"
 readonly LEGACY_INSTALL_LOG="/var/log/mihomo-install.log"
 readonly LOGCLEAN_SERVICE="/etc/systemd/system/mihomo-logclean.service"
 readonly LOGCLEAN_TIMER="/etc/systemd/system/mihomo-logclean.timer"
@@ -1098,12 +1099,17 @@ service_action() { # $1=start|stop|restart|enable|disable
     if wait_active 10; then
         log_success "${text}成功"
     else
-        log_error "${text}失败，请查看日志：journalctl -u mihomo -n 50"
+        # 启动失败的排查入口随 init 系统不同：systemd 看 journald，OpenRC 看重定向出的文件
+        if [[ "$init_sys" == "openrc" ]]; then
+            log_error "${text}失败，请查看日志：tail -n 50 ${OPENRC_LOG_FILE}"
+        else
+            log_error "${text}失败，请查看日志：journalctl -u mihomo -n 50"
+        fi
         return 1
     fi
 }
 
-# 实时查看服务日志。
+# 实时查看服务日志：systemd 读 journald，OpenRC 读 mihomo.openrc 重定向出的日志文件。
 logs_mihomo() {
     case "$init_sys" in
         systemd)
@@ -1111,8 +1117,13 @@ logs_mihomo() {
             journalctl -u mihomo -o cat -f
             ;;
         openrc)
-            log_error "OpenRC 暂不支持通过本脚本查看日志，请使用：logread | grep mihomo"
-            return 1
+            if [[ ! -f "$OPENRC_LOG_FILE" ]]; then
+                log_error "未找到 ${OPENRC_LOG_FILE}：服务需由当前版本的 mihomo.openrc 启动才会写入日志"
+                log_info "可先重装服务文件，或临时查看：logread | grep mihomo"
+                return 1
+            fi
+            log_info "正在实时查看 mihomo 日志，按 Ctrl+C 退出"
+            tail -n 50 -f "$OPENRC_LOG_FILE"
             ;;
         *)
             log_error "当前 init 系统不受支持，无法查看日志"
@@ -2516,8 +2527,8 @@ uninstall_mihomo() {
         systemctl disable --now mihomo-logclean.timer >/dev/null 2>&1 || true
     fi
     rm -f -- "$LOGCLEAN_SERVICE" "$LOGCLEAN_TIMER" "$LOGCLEAN_PERIODIC" || true
-    # 旧版本写过的脚本日志已废弃，卸载时一并清掉
-    rm -f -- "$LEGACY_LOG_FILE" "$LEGACY_INSTALL_LOG" || true
+    # 旧版本写过的脚本日志已废弃，卸载时一并清掉；OpenRC 的内核日志同路径，随服务一起删除
+    rm -f -- "$OPENRC_LOG_FILE" "$LEGACY_INSTALL_LOG" || true
     rm -f -- "$SERVICE_SYSTEMD" || failures=$((failures + 1))
     rm -f -- "$SERVICE_OPENRC" || failures=$((failures + 1))
     # 保留订阅配置：落在 ROOT_DIR 同级，不随 rm -rf 丢失；失败只警告，不阻断卸载

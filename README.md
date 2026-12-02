@@ -4,6 +4,8 @@
 [![Release](https://img.shields.io/github/v/release/Abcd789JK/mihomo_scripts?label=release)](https://github.com/Abcd789JK/mihomo_scripts/releases/latest)
 [![License](https://img.shields.io/github/license/Abcd789JK/mihomo_scripts)](./LICENSE)
 
+---
+
 面向 Linux 服务器、软路由与容器环境的 mihomo（Clash.Meta）内核一键安装与交互式管理脚本。安装器自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务，并生成一份开箱可用的配置：默认启用 TUN 透明代理、fake-ip DNS 与 mrs 规则集分流，自带 zashboard 面板，装完只差填入机场订阅。
 
 脚本与配套文件固定从 GitHub `main` 分支获取，没有脚本通道切换；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本来源互不影响。每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
@@ -17,8 +19,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 > 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，完整步骤与截图见 [pve-tun.md](./pve-tun.md)。
 
 **目录**：[主要功能](#一主要功能) · [目录结构](#二目录结构) · [系统要求](#三系统要求) · [安装方式与参数](#四安装方式与参数) · [安装与升级](#五安装与升级) · [管理菜单](#六管理菜单) · [配置与使用](#七配置与使用) · [内核管理](#八内核管理) · [系统配置](#九系统配置) · [常见问题](#十常见问题) · [安全说明](#十一安全说明)
-
----
 
 ## 一、主要功能
 
@@ -194,7 +194,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 卸载
 
-菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与 `/etc/sysctl.d/99-ip-forward.conf`，旧版本留下的脚本日志文件一并清理。
+菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与 `/etc/sysctl.d/99-ip-forward.conf`，并清理 OpenRC 的内核日志 `/var/log/mihomo.log` 与旧版本残留的安装日志。
 
 卸载前会单独询问是否保留订阅配置，选保留则复制到 `/root/mihomo-config.yaml.bak`，重装后可以取回里面的订阅链接。`/usr/bin/mihomo` 不自动删除，卸载结束时会打印删除命令。
 
@@ -242,7 +242,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 7 / 8 | 启用 / 禁用开机自启 |
 | 9 | 切换内核通道（内核 `stable` ↔ `alpha`） |
 | 10 | 配置管理 |
-| 11 | 查看日志（仅 systemd 可用；OpenRC 见[服务与日志](#服务与日志)） |
+| 11 | 查看日志（systemd 走 `journalctl`，OpenRC 读 `/var/log/mihomo.log`） |
 | 12 | 更新脚本 |
 | 0 或 q | 退出脚本 |
 
@@ -277,21 +277,23 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 开机自启 | `systemctl enable\|disable mihomo` | `rc-update add mihomo default` / `rc-update del mihomo` |
 | 查看状态 | `systemctl status mihomo` | `rc-service mihomo status` |
 
-**两者最大的差别在日志：菜单 11 只有 systemd 下能看。**
+**两种 init 的日志来源不同，菜单 11 都能用：**
 
-- systemd：菜单 11 直接执行 `journalctl -u mihomo -o cat -f`，实时跟踪内核输出，`Ctrl+C` 退出。
-- OpenRC：菜单 11 会明确提示「OpenRC 暂不支持通过本脚本查看日志」，并以失败返回。请改用 `logread | grep mihomo`，注意这是**一次性读取**，不是实时跟踪。
-- init 系统不受支持时，菜单 11 同样报错退出，需自行查找服务的输出位置。
+- systemd：菜单 11 执行 `journalctl -u mihomo -o cat -f`，实时跟踪内核输出，`Ctrl+C` 退出。
+- OpenRC：菜单 11 执行 `tail -n 50 -f /var/log/mihomo.log`，先补最近 50 行再实时跟踪。该文件由 `mihomo.openrc` 的 `output_log` / `error_log` 写入——`supervise-daemon` 本身不捕获子进程输出，不重定向就永远看不到日志。
+- init 系统不受支持时，菜单 11 报错退出，需自行查找服务的输出位置。
 
 手动查看：
 
 ```bash
 journalctl -u mihomo -o cat -f    # systemd：实时跟踪
 journalctl -u mihomo -n 50        # systemd：最近 50 行，排查启动失败
-logread | grep mihomo             # OpenRC：一次性读取
+tail -n 50 -f /var/log/mihomo.log # OpenRC：最近 50 行 + 实时跟踪
 ```
 
-管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，早期版本留下的 `/var/log/mihomo.log` 等路径只在卸载时清理。因此排障时看的是上面这些内核日志，脚本自己的输出不会混进去。注意脚本在 systemd 下的失败提示固定为 `journalctl -u mihomo -n 50`，在 OpenRC 上需要换成 `logread | grep mihomo`。
+管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示也按 init 系统分流：systemd 提示 `journalctl -u mihomo -n 50`，OpenRC 提示 `tail -n 50 /var/log/mihomo.log`。
+
+从旧版升级上来的 OpenRC 环境，`/etc/init.d/mihomo` 仍是旧文件（没有重定向），需要重跑安装命令或菜单 1 覆盖安装才会写入日志；日志文件本身在卸载时随服务一并删除。
 
 ---
 
@@ -571,7 +573,7 @@ apk add --no-cache tzdata && \
 
 **Alpine 上 `systemctl` 不存在**
 
-Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo`，日志用 `logread | grep mihomo`。
+Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo default`，日志用菜单 11，或直接 `tail -f /var/log/mihomo.log`。
 
 ---
 

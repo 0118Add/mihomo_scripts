@@ -13,7 +13,7 @@ body:
     attributes:
       label: 脚本版本
       description: 执行 `bash install.sh --version` 或查看文件头 `# ver`
-      placeholder: "2.6.4"
+      placeholder: "2.6.7"
     validations:
       required: true
 
@@ -37,8 +37,8 @@ body:
     attributes:
       label: 复现步骤
       placeholder: |
-        1. 执行 curl ... | bash
-        2. 选择 1 安装正式版
+        1. 执行 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
+        2. 内核通道选 stable
         3. 菜单选 4 启动
     validations:
       required: true
@@ -54,7 +54,7 @@ body:
     id: actual
     attributes:
       label: 实际行为与报错
-      description: 请粘贴关键报错；日志可用菜单第 11 项查看，注意脱敏
+      description: 请粘贴关键报错；日志用菜单 11 查看（systemd 走 journalctl，OpenRC 读 /var/log/mihomo.log），注意脱敏
       render: shell
     validations:
       required: true
