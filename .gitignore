@@ -1,7 +1,7 @@
 # ===============================================================
 # mihomo 脚本仓库 · 忽略规则
 # 原则：含凭据 / 含本机私有地址 / 运行期生成 / 编辑器产物，一律不入库。
-# 说明：本仓库只存脚本源码，运行期配置在目标机的 /etc/mihomo 下，不在此目录。
+# 说明：本仓库只存脚本源码，运行期配置在目标机的 /root/mihomo 下，不在此目录。
 # ===============================================================
 
 # ---------- 凭据与环境变量 ----------
@@ -23,6 +23,9 @@ config.yml
 config.json
 *.config.yaml
 *.config.yml
+# 本机另存的分片配置：config-local.yaml、config-prod.yml 等
+config*.yaml
+config*.yml
 !*.example.yaml
 !*.example.yml
 !config.example.yaml

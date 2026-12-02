@@ -1,18 +1,20 @@
 # mihomo 一键安装与管理脚本
 
-> 仓库地址：`https://github.com/Abcd789JK/mihomo_scripts`
->
-> 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，步骤与截图见 [pve-tun.md](./pve-tun.md)。
+[![CI](https://github.com/Abcd789JK/mihomo_scripts/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Abcd789JK/mihomo_scripts/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Abcd789JK/mihomo_scripts?label=release)](https://github.com/Abcd789JK/mihomo_scripts/releases/latest)
+[![License](https://img.shields.io/github/license/Abcd789JK/mihomo_scripts)](./LICENSE)
 
 面向 Linux 服务器、软路由与容器环境的 mihomo（Clash.Meta）内核一键安装与交互式管理脚本。安装器自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务，并生成一份开箱可用的配置：默认启用 TUN 透明代理、fake-ip DNS 与 mrs 规则集分流，自带 zashboard 面板，装完只差填入机场订阅。
 
-管理脚本与配套文件统一从 GitHub `main` 分支获取，安装、重装与脚本自更新都固定使用 `main`；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本来源互不影响。当前版本号显示在 `mihomo` 菜单页头，每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
+脚本与配套文件固定从 GitHub `main` 分支获取，没有脚本通道切换；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本来源互不影响。每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
 
-root 下执行以下命令完成安装：
+以 root 执行：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
+
+> 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，完整步骤与截图见 [pve-tun.md](./pve-tun.md)。
 
 ---
 
@@ -30,17 +32,29 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 
 ## 二、目录结构
 
-仓库只需要这几个文件：
-
 ```text
 mihomo_scripts/
-├── install.sh              # 一键安装脚本（固定从 main 获取）
-├── mihomo.sh               # 交互管理脚本（自更新固定使用 main）
-├── config.yaml             # 默认配置模板（脚本从仓库根目录下载）
-├── mihomo.service          # systemd 单元
-├── mihomo.openrc           # OpenRC 服务脚本
-├── pve-tun.md              # PVE / LXC 开启 TUN 的图文教程
-└── CHANGELOG.md  LICENSE  README.md
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   └── bug_report.yml           # Bug 报告模板
+│   ├── workflows/
+│   │   ├── ci.yml                   # CI：smoke 静态自检 + ShellCheck
+│   │   └── release.yml              # 推送 main 且版本升高时发布 Release
+│   └── pull_request_template.md     # PR 模板
+├── tests/
+│   └── smoke.sh                     # 结构 / 语法 / 行尾 / 版本一致性自检
+├── .editorconfig                    # 编辑器统一 UTF-8 + LF
+├── .gitattributes                   # 强制 LF，避免 CRLF 破坏 shebang
+├── .gitignore                       # 忽略凭据、本机配置与运行期产物
+├── CHANGELOG.md                     # 版本更新日志
+├── LICENSE                          # MIT
+├── README.md
+├── config.yaml                      # 默认配置模板（不含订阅）
+├── install.sh                       # 一键安装脚本
+├── mihomo.openrc                    # OpenRC 服务脚本
+├── mihomo.service                   # systemd 单元
+├── mihomo.sh                        # 交互管理脚本
+└── pve-tun.md                       # PVE / LXC 开启 TUN 图文教程
 ```
 
 **安装后的运行时目录**
@@ -53,6 +67,7 @@ mihomo_scripts/
 | `/root/mihomo/ui/` | zashboard 面板静态文件 |
 | `/root/mihomo/version.txt` | 当前内核版本 |
 | `/usr/bin/mihomo` | 交互菜单入口 |
+| `/usr/bin/mihomo.bak` | 脚本更新前的旧版菜单备份 |
 
 ---
 
@@ -62,11 +77,29 @@ mihomo_scripts/
 
 需要 **root 权限**，支持 x86_64 / i686 / aarch64 / armv7l / s390x。
 
-支持的发行版：Debian/Ubuntu 系（含 Mint、Kali、Armbian）、Fedora/RHEL/CentOS/Rocky/Alma/Amazon Linux、Arch/Manjaro/EndeavourOS、Alpine、openSUSE/SLES。其中 Debian/Ubuntu 验证最充分，建议优先选用；其他发行版会跳过依赖安装，工具齐全时仍可继续。
+支持的发行版：Debian/Ubuntu 系（含 Mint、Kali、Armbian）、Fedora/RHEL/CentOS/Rocky/Alma/Amazon Linux、Arch/Manjaro/EndeavourOS、Alpine、openSUSE/SLES。其中 Debian/Ubuntu 验证最充分，建议优先选用；未识别的发行版会跳过依赖自动安装，工具齐全时仍可继续。
 
-### 依赖
+### 运行前必须自备
 
-安装器会自动安装 `unzip`、`gzip`、`jq`、`ca-certificates`、`iptables`，并按需补 `tzdata`、`iproute2`。`curl` 与 `wget` 必须自备其一（能取回脚本就说明已有一个），脚本不会代为安装。
+这三项安装器不会代为准备，缺任意一项都无法完成安装：
+
+| 前提 | 说明 |
+|---|---|
+| root 权限 | 需要写入 `/usr/bin`、系统服务与 `sysctl` |
+| Bash | 脚本使用 `pipefail`、`[[ ]]` 与进程替换，`dash` / `sh` 无法运行；Alpine 默认只有 busybox sh |
+| `curl` 或 `wget` | 二者有其一即可，脚本不会自动安装 |
+
+Alpine 先补上 Bash 与下载器（该命令只适用于 Alpine 的 `apk`）：
+
+```bash
+apk add --no-cache bash curl
+```
+
+### 安装器自动安装的依赖
+
+`unzip`、`gzip`、`jq`、`ca-certificates`、`iptables`，并按需补 `tzdata`（openSUSE 包名为 `timezone`）与 `iproute2`（仅当自带 `ip` 不支持 `-o` 输出时）。
+
+未识别包管理器时会跳过这一步并给出提示，需要自行确认 `curl` 或 `wget`、`unzip`、`gzip`、`jq`、`iproute2` 均已就绪。
 
 ### TUN 与内核参数
 
@@ -77,53 +110,19 @@ mihomo_scripts/
 
 IP 转发由安装器写入 `/etc/sysctl.d/99-ip-forward.conf`（`net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`），无需手工开启。
 
-### PVE / LXC 开启 TUN
+### PVE / LXC 容器
 
-容器默认看不到 `/dev/net/tun`，需要把它直通进去。可用的方式取决于 PVE 版本：
+容器默认看不到 `/dev/net/tun`，必须先直通。可用方式取决于 PVE 版本：8.2 及以上可用面板的「直通设备」，8.1 用命令行 `pct set`，7.x 与 8.0 需手动编辑容器配置文件。
 
-| PVE 版本 | 支持的方式 |
-|---|---|
-| 8.2 及以上 | 面板 **资源 → 添加 → 直通设备**，或命令行 `pct set` |
-| 8.1 | 命令行 / API `pct set`（面板没有直通设备入口） |
-| 7.x 与 8.0 | 手动编辑容器配置文件 |
-
-**PVE 8.2 及以上（面板操作）**：创建容器后先不要启动，选中容器依次点击 **资源 - 添加 - 直通设备（Device Passthrough）**，设备填 `/dev/net/tun`，确认后再启动。截图见 [pve-tun.md](./pve-tun.md)。
-
-**PVE 8.1 及以上（命令行）**：在 PVE 节点上以 root 执行，`100` 换成实际 CT ID：
-
-```bash
-pct set 100 -dev0 /dev/net/tun
-pct reboot 100
-```
-
-`pct set` 会把 `dev0: /dev/net/tun` 写入容器配置，并由 PVE 自动处理 cgroup 权限与设备节点，非特权容器同样适用。可用 `pct config 100` 确认写入结果，用 `pct set 100 --delete dev0` 撤销。
-
-**PVE 7.x 与 8.0（手动配置）**：在 PVE 节点的 Shell 里编辑容器配置：
-
-```bash
-nano /etc/pve/lxc/100.conf
-```
-
-在文件末尾追加，保存后重启容器：
-
-```conf
-lxc.cgroup2.devices.allow: c 10:200 rwm
-lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
-```
-
-> cgroup v1 的老系统（PVE 6.x 及更早）把第一行写成 `lxc.cgroup.devices.allow: c 10:200 rwm`。
-
-配好后启动容器，执行 `ls -l /dev/net/tun` 确认设备存在；缺失时安装器的 TUN 检测会给出警告。
+**完整的操作步骤、命令、版本差异与截图见 [pve-tun.md](./pve-tun.md)。** 直通后在容器内执行 `ls -l /dev/net/tun` 确认设备存在。
 
 ---
 
-## 四、快速安装
+## 四、安装方式与参数
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
-```
+顶部的管道命令是推荐用法。脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。
 
-脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。也可以先下载再执行：
+**先下载再执行**
 
 ```bash
 curl -fsSL -o install.sh https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh
@@ -136,9 +135,17 @@ bash install.sh
 bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
 ```
 
-镜像只替换下载地址，脚本来源固定为 `main` 分支。
+镜像只替换下载地址，脚本来源仍是 `main` 分支。
 
-安装器支持 `-h/--help`、`-v/--version` 与 `--channel stable|alpha`（选择内核通道），其余参数一律报错退出。
+**命令行参数**
+
+| 参数 | 作用 |
+|---|---|
+| `-h` / `--help` | 显示帮助 |
+| `-v` / `--version` | 显示安装器版本 |
+| `--channel stable` / `--channel alpha` | 选择 mihomo 内核通道，也支持 `--channel=alpha` 写法 |
+
+其余参数一律报错退出（退出码 `2`）。`--channel` 只决定内核版本，不影响脚本来源。
 
 ---
 
@@ -156,7 +163,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 面板密钥 | 默认启用：首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥；关闭后面板无鉴权，只适合完全隔离的内网 |
 | 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上 |
 
-安装成功后会自动删除本次运行的 `install.sh`，避免留在磁盘上；通过管道执行（`bash <(curl ...)`）时本来就没有落地文件，无需清理。安装失败时脚本会保留，便于重试。
+安装成功后会删除本次落地的 `install.sh`。以下情况会保留：管道执行（`bash <(curl ...)`，本来就没有落地文件）、在仓库源码目录内运行（同目录存在 `mihomo.sh`）、安装失败便于重试。
 
 ### 安装结果
 
@@ -188,12 +195,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 脚本更新（菜单 12）
 
-管理脚本与内核分开更新：菜单 12 替换的是 `/usr/bin/mihomo` 这个菜单程序，菜单 2 / 9 换的是内核二进制。升级脚本不会重启服务，也不会改动 `config.yaml` 与订阅。每次更新了什么见 [CHANGELOG.md](./CHANGELOG.md)。
-
-什么情况下用菜单 12：
-
-- 安装后过了一段时间，想用上新版菜单与已修复的问题（当前版本号显示在菜单页头）；
-- 想确认有没有新版，或本次更新只想换脚本、不想动内核。
+管理脚本与内核分开更新：菜单 12 替换的是 `/usr/bin/mihomo` 这个菜单程序，菜单 2 / 9 换的是内核二进制。升级脚本不会重启服务，也不会改动 `config.yaml` 与订阅。
 
 操作步骤：
 
@@ -224,24 +226,37 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ## 六、管理菜单
 
-安装完成后执行 `mihomo` 进入交互菜单（**脚本不提供命令行子命令**）：
+安装完成后执行 `mihomo` 进入交互菜单，**脚本不提供命令行子命令**，带任何参数运行都会报错退出。
 
 | 菜单项 | 功能 |
 |---|---|
 | 1 | 安装 mihomo（原地重装；可选保留并备份现有订阅与面板密钥） |
 | 2 | 更新 mihomo（把内核更新到当前内核通道的最新版） |
 | 3 | 卸载 mihomo（可选把订阅配置保留到 `/root/mihomo-config.yaml.bak`） |
-| 4 / 5 / 6 | 启动 / 停止 / 重启服务 |
+| 4 / 5 / 6 | 启动 / 停止 / 重启 mihomo |
 | 7 / 8 | 启用 / 禁用开机自启 |
 | 9 | 切换内核通道（内核 `stable` ↔ `alpha`） |
-| 10 | 配置管理（新增 / 修改 / 删除订阅、重置配置、面板密钥） |
-| 11 | 查看实时日志 |
+| 10 | 配置管理 |
+| 11 | 查看日志 |
 | 12 | 更新脚本 |
-| 0 或 q | 退出 |
+| 0 或 q | 退出脚本 |
+
+菜单 10 的二级选项：**1** 新增机场订阅、**2** 修改机场订阅、**3** 删除机场订阅、**4** 重置配置文件、**5** 面板密钥（启用 / 禁用 / 更换）。
 
 ### 状态区
 
-菜单页头显示脚本名称与版本，版本号只在这里显示一次。状态区按系统运行、版本更新、网络访问三组排列：安装状态、运行状态、开机自启、当前系统；内核版本、内核通道、脚本更新；本机 IPv4 与面板地址。「内核通道」按内核版本真实信息显示正式版（`stable`）或测试版（`alpha`），`alpha` 以黄色提示，异常为红色，停止 / 禁用 / 未安装为灰色。「脚本更新」只表示管理脚本文件头的更新时间。
+菜单页头显示脚本名称与版本（`vX.Y.Z`），版本号只在这里出现一次。状态区按三组排列：
+
+| 分组 | 字段 |
+|---|---|
+| 系统运行 | 安装状态、运行状态、开机自启、当前系统 |
+| 版本更新 | 内核版本、内核通道、脚本更新时间 |
+| 网络访问 | 本机IPv4、本机IPv6、面板地址 |
+
+- **内核版本**取自 `/root/mihomo/version.txt`；**内核通道**据此判定，显示「正式版（stable）」或「测试版（alpha）」，stable 绿色、alpha 黄色、未安装或未知灰色。
+- **脚本更新时间**取自 `/usr/bin/mihomo` 文件头的 `# date` 字段，表示这份管理脚本的更新时间，与内核版本、当前系统时间都无关。
+- 运行状态只有 systemd 明确报 `failed` 才显示红色「异常」，正常停止是灰色「已停止」。
+- 面板地址的 URL 用亮青色显示；未安装时显示灰色「未安装」。IPv4 / IPv6 取不到时显示灰色「无」。
 
 ### 管理面板
 
@@ -323,6 +338,8 @@ mihomo 内核有两条通道，与脚本发布来源无关：
 |---|---|
 | `stable` | 正式版内核，默认选择 |
 | `alpha` | 测试版内核，版本号形如 `alpha-<哈希>`，可能出现不稳定 |
+
+脚本自身没有通道概念，安装、重装与自更新一律取自 `main` 分支。
 
 ### 安装时指定通道
 
@@ -485,7 +502,7 @@ systemctl enable --now sshd
 
 **容器里没有 `/dev/net/tun`**
 
-按「系统要求」给 LXC 直通设备（8.2 及以上可用面板的直通设备，8.1 及以上可用 `pct set`，7.x 与 8.0 需改容器配置文件）。直通不可行时 TUN 会失效，但 `mixed-port` 7890 仍可用：把这台机器当作 HTTP/SOCKS5 代理使用即可。
+按 [pve-tun.md](./pve-tun.md) 给 LXC 直通设备。直通不可行时 TUN 会失效，但 `mixed-port` 7890 仍可用：把这台机器当作 HTTP/SOCKS5 代理使用即可。
 
 **面板打不开**
 
@@ -497,11 +514,11 @@ systemctl enable --now sshd
 
 **安装命令 404 或 raw 拉不下来**
 
-换 jsDelivr 镜像，或在地址前加 `https://github.boki.moe/` 前缀；脚本地址固定使用 `main` 分支，不接受任何位置参数。
+换 jsDelivr 镜像，或在原地址前加 `https://gh-proxy.com/` 或 `https://github.boki.moe/` 前缀——这两个也是脚本内置的备用镜像。脚本地址固定使用 `main` 分支，不接受任何位置参数。
 
 **执行完 `install.sh` 文件不见了**
 
-安装成功后脚本会删除自身，属预期行为；通过管道执行（`bash <(curl ...)`）时没有落地文件，不存在这个问题。安装失败时文件会保留。
+安装成功后脚本会删除自身，属预期行为；管道执行、在仓库源码目录内运行、以及安装失败时都会保留文件。
 
 **覆盖安装后自定义端口、规则都没了**
 
@@ -513,15 +530,23 @@ systemctl enable --now sshd
 
 **日志时间与本地时间不一致**
 
-补时区数据并设置时区：
+先补时区数据，再按服务器实际所在地设置时区（下面用 `Asia/Shanghai` 举例，请先用第一条命令查出自己的时区）：
+
+```bash
+timedatectl list-timezones
+```
 
 ```bash
 # Debian / Ubuntu
-apt install -y tzdata && timedatectl set-timezone Asia/Hong_Kong
-# Alpine
+apt install -y tzdata && timedatectl set-timezone Asia/Shanghai
+```
+
+Alpine 没有 `timedatectl`，改用软链接：
+
+```bash
 apk add --no-cache tzdata && \
-  ln -sf /usr/share/zoneinfo/Asia/Hong_Kong /etc/localtime && \
-  echo "Asia/Hong_Kong" > /etc/timezone
+  ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+  echo "Asia/Shanghai" > /etc/timezone
 ```
 
 **Alpine 上 `systemctl` 不存在**
@@ -532,9 +557,16 @@ Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自
 
 ## 十一、安全说明
 
-- 仓库里不含任何订阅地址、节点信息或凭据；`.env`、`config*.yaml`、证书私钥这类文件不会被纳入版本控制。
+**仓库与忽略规则**
+
+- 仓库里不含任何订阅地址、节点信息或凭据。根目录的 `config.yaml` 是**不含订阅的默认模板**，被 `.gitignore` 显式例外放行，必须随脚本分发。
+- `.gitignore` 会挡住：`.env` / `.env.*` / `*.env`、`config.yaml` / `config.yml` / `config.json` / `config*.yaml` / `config*.yml` / `*.config.yaml` / `*.config.yml`（根目录模板与 `*.example.*` 除外）、订阅与节点文件（`*.sub`、`subscription*`、`subscribe*`、`nodes.*`）、证书私钥（`*.pem`、`*.key`、`*.crt`、`*.p12`、`id_rsa*` 等）、日志备份与编辑器产物。
+- 忽略规则只作用于**尚未被 Git 跟踪**的文件。已经 `git add` 过的文件不会因为新增规则自动移出版本控制，提交前仍需自行确认。
+- 目标机上 `/root/mihomo/config.yaml` 里的订阅链接与面板密钥不在本仓库范围内，需要你自行保管；分享配置或截图前请先脱敏。
+
+**运行风险**
+
 - 脚本会修改系统服务与 `sysctl` 参数，**执行前请阅读源码**，尤其是 `install.sh` 的依赖安装与服务写入部分。
-- 安装器成功后会删除自身 `install.sh`，这是预期行为，不是异常。
 - 管理面板默认监听 `0.0.0.0:9090`，请保留密钥鉴权，或用防火墙限制来源；`mixed-port` 7890 不鉴权，同样不要直接暴露在公网。
 - 卸载会删除 `/root/mihomo/` 下的配置与订阅，操作前先确认是否需要保留订阅配置。
 - 本项目仅用于学习与自建网络环境，请遵守所在地区的法律法规。

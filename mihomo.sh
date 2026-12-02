@@ -3,7 +3,7 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-01 16:17:25
+# date   : 2026-12-02 08:54:32
 # author : ChatGPT JK789
 # ver    : 2.6.7
 # --------------------------------------------------
@@ -1017,7 +1017,7 @@ show_status() {
         kv "内核通道" "${COLOR_GRAY}${kernel_chan}${COLOR_RESET}"
     fi
     # 脚本版本不在此展示：菜单页头（print_header）已显示一次。
-    kv "脚本更新" "$update_time"
+    kv "脚本更新时间" "$update_time"
     hr
 
     # 网络访问
