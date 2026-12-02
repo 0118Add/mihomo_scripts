@@ -4,6 +4,30 @@
 
 约定：脚本与配套文件固定从 GitHub `main` 分支获取，版本号为三段式 `X.Y.Z`；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本发布来源无关。条目按「新增 / 变更 / 修复 / 移除 / 安全 / 测试」分类，只写用户可感知的变化。
 
+## [2.6.8] - 2026-12-02
+
+### 修复
+
+- OpenRC（Alpine）下内核没有任何日志：`mihomo.openrc` 增加 `output_logger` / `error_logger`，把 stdout / stderr 转发给 `logger` 并统一打 `mihomo` 标签；此前 `supervise-daemon` 直接丢弃子进程输出。
+- 菜单 11 在 OpenRC 下改为 `logread -f` 实时查看日志，不再提示「不支持」后直接返回；systemd 仍执行 `journalctl -u mihomo -o cat -f`。
+- 启动失败提示按 init 系统区分：systemd 提示 `journalctl -u mihomo -n 50`，OpenRC 提示 `logread | grep -i mihomo`，不再固定输出 systemd 命令。
+
+### 变更
+
+- 状态界面标签「脚本更新」改为「脚本更新时间」，明确它取自 `/usr/bin/mihomo` 文件头的 `# date` 字段，与内核版本、当前系统时间无关。
+- README 按仓库实况重写：补充 CI / Release / License 徽章与真实目录树，区分「运行前必须自备」与「安装器自动安装」的依赖，明确 Bash 与 OpenRC 的 syslog 前提；PVE / LXC 的操作步骤收敛到 `pve-tun.md`，面板与订阅说明按实际代码校正。
+
+### 安全
+
+- `.gitignore` 补充 `config*.yaml` / `config*.yml`，覆盖 `config-local.yaml` 这类本机分片配置；删除重复的 `!.env.example` 与指向不存在目录的 `!docs/examples/`，根模板与 `*.example.*` 例外保持不变。
+
+### 测试
+
+- 冒烟测试新增第 9 组：校验 `mihomo.openrc` 的 stdout / stderr 转发配置与 `mihomo.sh` 的 OpenRC 日志入口，防止服务文件再次丢失日志。
+- Bash 语法检查通过。
+- ShellCheck 检查通过。
+- 冒烟测试通过。
+
 ## [2.6.7] - 2026-12-01
 
 ### 变更
