@@ -16,6 +16,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 
 > 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，完整步骤与截图见 [pve-tun.md](./pve-tun.md)。
 
+**目录**：[主要功能](#一主要功能) · [目录结构](#二目录结构) · [系统要求](#三系统要求) · [安装方式与参数](#四安装方式与参数) · [安装与升级](#五安装与升级) · [管理菜单](#六管理菜单) · [配置与使用](#七配置与使用) · [内核管理](#八内核管理) · [系统配置](#九系统配置) · [常见问题](#十常见问题) · [安全说明](#十一安全说明)
+
 ---
 
 ## 一、主要功能
@@ -120,22 +122,25 @@ IP 转发由安装器写入 `/etc/sysctl.d/99-ip-forward.conf`（`net.ipv4.ip_fo
 
 ## 四、安装方式与参数
 
-顶部的管道命令是推荐用法。脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。
+顶部那条管道命令适用于绝大多数场景，其余方式只是同一脚本的不同取法：脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。
 
-**先下载再执行**
+<details>
+<summary>其他安装方式：先下载再执行 / 国内镜像</summary>
+
+先下载再执行，便于先核对源码：
 
 ```bash
 curl -fsSL -o install.sh https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh
 bash install.sh
 ```
 
-**国内网络（jsDelivr 镜像）**
+国内网络走 jsDelivr 镜像，只替换下载地址，脚本来源仍是 `main` 分支：
 
 ```bash
 bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
 ```
 
-镜像只替换下载地址，脚本来源仍是 `main` 分支。
+</details>
 
 **命令行参数**
 
@@ -237,7 +242,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 7 / 8 | 启用 / 禁用开机自启 |
 | 9 | 切换内核通道（内核 `stable` ↔ `alpha`） |
 | 10 | 配置管理 |
-| 11 | 查看日志 |
+| 11 | 查看日志（仅 systemd 可用；OpenRC 见[服务与日志](#服务与日志)） |
 | 12 | 更新脚本 |
 | 0 或 q | 退出脚本 |
 
@@ -264,14 +269,29 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 服务与日志
 
+脚本启动时自适应 init 系统：检测到 `systemctl` 走 systemd，检测到 `rc-service` + `rc-update` 走 OpenRC，两者都没有则判定为不受支持。菜单 4–9 在两种 init 下都能用，只是底层命令不同：
+
+| 操作 | systemd（Debian / Ubuntu / Fedora / Arch 等） | OpenRC（Alpine） |
+|---|---|---|
+| 启动 / 停止 / 重启 | `systemctl start\|stop\|restart mihomo` | `rc-service mihomo start\|stop\|restart` |
+| 开机自启 | `systemctl enable\|disable mihomo` | `rc-update add mihomo default` / `rc-update del mihomo` |
+| 查看状态 | `systemctl status mihomo` | `rc-service mihomo status` |
+
+**两者最大的差别在日志：菜单 11 只有 systemd 下能看。**
+
+- systemd：菜单 11 直接执行 `journalctl -u mihomo -o cat -f`，实时跟踪内核输出，`Ctrl+C` 退出。
+- OpenRC：菜单 11 会明确提示「OpenRC 暂不支持通过本脚本查看日志」，并以失败返回。请改用 `logread | grep mihomo`，注意这是**一次性读取**，不是实时跟踪。
+- init 系统不受支持时，菜单 11 同样报错退出，需自行查找服务的输出位置。
+
+手动查看：
+
 ```bash
-systemctl status mihomo          # Debian / Ubuntu / Fedora 等 systemd 系统
-journalctl -u mihomo -o cat -f   # 实时日志（菜单 11 等价）
-rc-service mihomo status         # Alpine / OpenRC
-logread | grep mihomo            # OpenRC 下的日志
+journalctl -u mihomo -o cat -f    # systemd：实时跟踪
+journalctl -u mihomo -n 50        # systemd：最近 50 行，排查启动失败
+logread | grep mihomo             # OpenRC：一次性读取
 ```
 
-内核日志由 systemd / OpenRC 统一收集，就是上面这些命令。管理脚本本身不写日志文件：操作结果与失败原因都直接打印在屏幕上，脚本自己的输出不会与内核日志混在一起。
+管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，早期版本留下的 `/var/log/mihomo.log` 等路径只在卸载时清理。因此排障时看的是上面这些内核日志，脚本自己的输出不会混进去。注意脚本在 systemd 下的失败提示固定为 `journalctl -u mihomo -n 50`，在 OpenRC 上需要换成 `logread | grep mihomo`。
 
 ---
 
