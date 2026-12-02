@@ -15,10 +15,11 @@ pidfile="/run/mihomo.pid"
 
 command_background=true
 
-# supervise-daemon 默认把子进程的 stdout / stderr 丢到 /dev/null，必须显式重定向，
-# 否则日志为空、菜单「查看日志」无从可看。两路输出合并写入同一文件，卸载时一并清理。
-output_log="/var/log/mihomo.log"
-error_log="/var/log/mihomo.log"
+# supervise-daemon 默认把子进程的 stdout / stderr 丢到 /dev/null，必须显式转发，
+# 否则 OpenRC 下没有任何内核日志。这里交给 syslog（busybox logger 自带），
+# 统一打上 mihomo 标签，便于 logread 过滤，也不额外产生日志文件。
+output_logger="logger -t mihomo"
+error_logger="logger -t mihomo"
 
 depend() {
     need net

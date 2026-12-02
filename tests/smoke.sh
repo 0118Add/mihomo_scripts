@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/8 根目录资源'
+title '1/9 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/8 目录结构（根目录单一来源）'
+title '2/9 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/8 bash 语法'
+title '3/9 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/8 行尾必须为 LF'
+title '4/9 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/8 版本号一致性'
+title '5/9 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/8 固定 main 来源（无脚本通道）'
+title '6/9 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/8 mihomo 内核通道 stable / alpha 保留'
+title '7/9 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/8 可执行位 / shellcheck'
+title '8/9 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -221,6 +221,21 @@ if command -v shellcheck >/dev/null 2>&1; then
     done
 else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
+fi
+
+# ---------- 9/9 OpenRC 日志转发与查看 ----------
+# supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
+title '9/9 OpenRC 日志转发与查看'
+if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
+    && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
+    ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
+else
+    bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
+fi
+if grep -q 'logread' "${ROOT_DIR}/mihomo.sh"; then
+    ok 'mihomo.sh 提供 OpenRC 日志查看入口'
+else
+    bad 'mihomo.sh 缺少 OpenRC 日志查看入口（logread）'
 fi
 
 # ---------- 汇总 ----------

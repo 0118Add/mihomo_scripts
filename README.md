@@ -103,6 +103,10 @@ apk add --no-cache bash curl
 
 未识别包管理器时会跳过这一步并给出提示，需要自行确认 `curl` 或 `wget`、`unzip`、`gzip`、`jq`、`iproute2` 均已就绪。
 
+### OpenRC 的日志前提
+
+Alpine 等 OpenRC 系统靠 syslog 保存内核日志，需要 syslog 服务在运行（`rc-service syslog status` 确认，未启用时执行 `rc-update add syslog boot && rc-service syslog start`）。systemd 系统由 journald 负责，无需额外准备。
+
 ### TUN 与内核参数
 
 默认配置启用 TUN 透明代理（`stack: mixed`），需要内核提供 `/dev/net/tun`；同时 `tun.auto-redirect` 依赖 nftables。安装器会检查这两项并在缺失时给出警告：
@@ -194,7 +198,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 卸载
 
-菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与 `/etc/sysctl.d/99-ip-forward.conf`，并清理 OpenRC 的内核日志 `/var/log/mihomo.log` 与旧版本残留的安装日志。
+菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与 `/etc/sysctl.d/99-ip-forward.conf`，并清理旧版本残留的脚本日志文件。
 
 卸载前会单独询问是否保留订阅配置，选保留则复制到 `/root/mihomo-config.yaml.bak`，重装后可以取回里面的订阅链接。`/usr/bin/mihomo` 不自动删除，卸载结束时会打印删除命令。
 
@@ -242,7 +246,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 7 / 8 | 启用 / 禁用开机自启 |
 | 9 | 切换内核通道（内核 `stable` ↔ `alpha`） |
 | 10 | 配置管理 |
-| 11 | 查看日志（systemd 走 `journalctl`，OpenRC 读 `/var/log/mihomo.log`） |
+| 11 | 查看日志（systemd 走 `journalctl`，OpenRC 走 `logread`） |
 | 12 | 更新脚本 |
 | 0 或 q | 退出脚本 |
 
@@ -280,20 +284,23 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 **两种 init 的日志来源不同，菜单 11 都能用：**
 
 - systemd：菜单 11 执行 `journalctl -u mihomo -o cat -f`，实时跟踪内核输出，`Ctrl+C` 退出。
-- OpenRC：菜单 11 执行 `tail -n 50 -f /var/log/mihomo.log`，先补最近 50 行再实时跟踪。该文件由 `mihomo.openrc` 的 `output_log` / `error_log` 写入——`supervise-daemon` 本身不捕获子进程输出，不重定向就永远看不到日志。
+- OpenRC：菜单 11 执行 `logread -f | grep -i mihomo`，实时跟踪 syslog 里带 `mihomo` 标签的行。日志来自 `mihomo.openrc` 的 `output_logger` / `error_logger`——`supervise-daemon` 本身不捕获子进程输出，不转发到 syslog 就一条日志都不会产生。
 - init 系统不受支持时，菜单 11 报错退出，需自行查找服务的输出位置。
 
 手动查看：
 
 ```bash
-journalctl -u mihomo -o cat -f    # systemd：实时跟踪
-journalctl -u mihomo -n 50        # systemd：最近 50 行，排查启动失败
-tail -n 50 -f /var/log/mihomo.log # OpenRC：最近 50 行 + 实时跟踪
+journalctl -u mihomo -o cat -f            # systemd：实时跟踪
+journalctl -u mihomo -n 50                # systemd：最近 50 行，排查启动失败
+logread -f | grep -i mihomo               # OpenRC：实时跟踪
+logread | grep -i mihomo | tail -n 50     # OpenRC：最近 50 行
 ```
 
-管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示也按 init 系统分流：systemd 提示 `journalctl -u mihomo -n 50`，OpenRC 提示 `tail -n 50 /var/log/mihomo.log`。
+**OpenRC 的附加前提是 syslog 服务在运行**：Alpine 默认的 busybox syslogd 就够用，用 `rc-service syslog status` 确认；精简镜像里可能没启用，需要 `rc-update add syslog boot && rc-service syslog start`。syslog 没跑时 `logread` 无内容，菜单 11 会提示先启动它。
 
-从旧版升级上来的 OpenRC 环境，`/etc/init.d/mihomo` 仍是旧文件（没有重定向），需要重跑安装命令或菜单 1 覆盖安装才会写入日志；日志文件本身在卸载时随服务一并删除。
+管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示统一按 init 系统给出——systemd 是 `journalctl -u mihomo -n 50`，OpenRC 是 `logread | grep -i mihomo`。
+
+从旧版升级上来的 OpenRC 环境，`/etc/init.d/mihomo` 仍是旧文件（没有转发配置），需要重跑安装命令或菜单 1 覆盖安装才会产生日志。
 
 ---
 
@@ -573,7 +580,7 @@ apk add --no-cache tzdata && \
 
 **Alpine 上 `systemctl` 不存在**
 
-Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo default`，日志用菜单 11，或直接 `tail -f /var/log/mihomo.log`。
+Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo default`，日志用菜单 11，或直接 `logread | grep -i mihomo`（需要 syslog 服务在运行）。
 
 ---
 
