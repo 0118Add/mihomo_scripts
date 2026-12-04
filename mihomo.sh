@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-02 09:50:36
+# date   : 2026-12-04 08:35:12
 # author : ChatGPT JK789
-# ver    : 2.6.8
+# ver    : 2.6.10
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.8"
+readonly SCRIPT_VERSION="2.6.10"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -57,7 +57,7 @@ readonly SERVICE_OPENRC="/etc/init.d/mihomo"
 readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
 # 本脚本不写日志文件：屏幕输出与内核日志就是全部诊断依据。
 # systemd 由 journald 收集内核日志；OpenRC 由 mihomo.openrc 的 output_logger / error_logger
-# 转发到 syslog（logging 服务），菜单 11 用 logread 读取。
+# 转发到 syslog（logging 服务），供 logread 或日志文件查看。
 # 早期版本曾用定时任务与 /var/log/mihomo.log 记录自身日志，下面这些路径仅为卸载时清理残留而保留。
 readonly LEGACY_LOG_FILE="/var/log/mihomo.log"
 readonly LEGACY_INSTALL_LOG="/var/log/mihomo-install.log"
@@ -1105,33 +1105,11 @@ service_action() { # $1=start|stop|restart|enable|disable
     fi
 }
 
-# 按 init 系统给出统一的日志查看命令，供失败提示与菜单 11 复用。
+# 按 init 系统给出统一的日志查看命令，供启动失败提示复用。
 log_view_cmd() {
     case "$init_sys" in
         openrc) printf '%s' 'logread | grep -i mihomo' ;;
         *)      printf '%s' 'journalctl -u mihomo -n 50' ;;
-    esac
-}
-
-# 实时查看服务日志：systemd 读 journald，OpenRC 读 syslog（由 mihomo.openrc 转发进去）。
-logs_mihomo() {
-    case "$init_sys" in
-        systemd)
-            log_info "正在实时查看 mihomo 日志，按 Ctrl+C 退出"
-            journalctl -u mihomo -o cat -f
-            ;;
-        openrc)
-            if ! command_exists logread; then
-                log_error "未找到 logread，请确认 syslog 服务已运行：rc-service syslog start"
-                return 1
-            fi
-            log_info "正在实时查看 mihomo 日志，按 Ctrl+C 退出"
-            logread -f | grep -i mihomo
-            ;;
-        *)
-            log_error "当前 init 系统不受支持，无法查看日志"
-            return 1
-            ;;
     esac
 }
 
@@ -1329,12 +1307,15 @@ backup_config() {
 
 # 锚定 proxy-providers 段统计订阅数量。
 count_providers() { # $1=文件，缺省为当前配置
+    local file="${1:-$CONFIG_FILE}"
+    # 文件缺失时直接返回 0：awk 打不开文件会报错并以非 0 退出，调用点会被误判为失败
+    [[ -f "$file" ]] || { printf '0'; return 0; }
     awk '
         /^proxy-providers:[[:space:]]*$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ { c++ }
         END { print c + 0 }
-    ' "${1:-$CONFIG_FILE}"
+    ' "$file"
 }
 
 # 计算下一个可用的订阅编号。
@@ -1507,7 +1488,7 @@ apply_config() { # $1=备份路径
     sleep 1
     if ! wait_active 10; then
         log_error "服务未处于运行状态"
-        log_error "排查：journalctl -u mihomo -n 50"
+        log_error "排查：$(log_view_cmd)"
         if [[ -n "$bak" && -f "$bak" ]]; then
             rollback_config "$bak" || true
             # 回滚后的重启属于失败补救：此处失败不再覆盖上面的原始错误，只由调用方返回失败。
@@ -1816,6 +1797,11 @@ modify_provider() {
 # 列出订阅并交互选择编号：结果写入全局 provider_total / provider_num / provider_target
 select_provider() { # $1=动作词（修改/删除），用于提示语
     local num
+    # 配置缺失时先说明真实原因，否则只会得到"没有任何订阅"这种与事实不符的提示
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        log_error "配置文件不存在：${CONFIG_FILE}"
+        return 1
+    fi
     provider_total=$(count_providers)
     if (( provider_total == 0 )); then
         log_error "当前没有任何订阅可供$1"
@@ -1850,6 +1836,10 @@ select_provider() { # $1=动作词（修改/删除），用于提示语
 # 交互删除指定订阅，必要时重编号。
 delete_provider() {
     check_installation || return 1
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        log_error "配置文件不存在：${CONFIG_FILE}"
+        return 1
+    fi
     local total
     total=$(count_providers)
     if (( total == 0 )); then
@@ -2899,7 +2889,6 @@ menu() {
         printf '%s%2d%s. %s\n' "$COLOR_GREEN" 9  "$COLOR_RESET" "切换内核通道"
         hr
         printf '%s%2d%s. %s\n' "$COLOR_GREEN" 10 "$COLOR_RESET" "配置管理"
-        printf '%s%2d%s. %s\n' "$COLOR_GREEN" 11 "$COLOR_RESET" "查看日志"
         printf '%s%2d%s. %s\n' "$COLOR_GREEN" 12 "$COLOR_RESET" "更新脚本"
         printf '%s%2d%s. %s\n' "$COLOR_GREEN" 0  "$COLOR_RESET" "退出脚本"
         hreq
@@ -2918,7 +2907,6 @@ menu() {
             8)  service_action disable  || true ;;
             9)  switch_version          || true ;;
             10) config_menu             || true ;;
-            11) logs_mihomo             || true ;;
             12) update_shell            || true ;;
             0|q|Q|exit) exit 0 ;;
             *)  log_warn "无效选项，请重新选择"; continue ;;

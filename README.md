@@ -164,13 +164,13 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 安装器按固定顺序推进：检测系统环境 → 检测网络连通性 → 安装运行依赖 → 检查 IP 转发 → 检测系统架构 → 下载内核 → 安装系统服务 → 安装管理面板 → 安装管理脚本 → 写入配置。关键步骤失败会报错并停止；管理面板下载失败只告警，不影响内核运行。
 
-交互安装过程中会询问三件事（管道 / 非交互安装取默认值）：
+交互安装过程中会询问三件事（管道 / 非交互安装取默认值，其中订阅一项默认 `n`，即只装默认配置）：
 
 | 询问 | 说明 |
 |---|---|
 | 内核通道 | 未给 `--channel` 时询问，默认 `stable`；`alpha` 为抢先版内核，与脚本来源无关 |
 | 面板密钥 | 默认启用：首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥；关闭后面板无鉴权，只适合完全隔离的内网 |
-| 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上 |
+| 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上；非交互安装无法输入订阅，一律按 `n` 处理 |
 
 安装成功后会删除本次落地的 `install.sh`。以下情况会保留：管道执行（`bash <(curl ...)`，本来就没有落地文件）、在仓库源码目录内运行（同目录存在 `mihomo.sh`）、安装失败便于重试。
 
@@ -246,9 +246,10 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 7 / 8 | 启用 / 禁用开机自启 |
 | 9 | 切换内核通道（内核 `stable` ↔ `alpha`） |
 | 10 | 配置管理 |
-| 11 | 查看日志（systemd 走 `journalctl`，OpenRC 走 `logread`） |
 | 12 | 更新脚本 |
 | 0 或 q | 退出脚本 |
+
+菜单 11 原为「查看日志」，已在 2.6.10 移除，其余编号保持不变；日志查看方式见下文「服务与日志」。
 
 菜单 10 的二级选项：**1** 新增机场订阅、**2** 修改机场订阅、**3** 删除机场订阅、**4** 重置配置文件、**5** 面板密钥（启用 / 禁用 / 更换）。
 
@@ -281,11 +282,10 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 开机自启 | `systemctl enable\|disable mihomo` | `rc-update add mihomo default` / `rc-update del mihomo` |
 | 查看状态 | `systemctl status mihomo` | `rc-service mihomo status` |
 
-**两种 init 的日志来源不同，菜单 11 都能用：**
+**两种 init 的日志来源不同：**
 
-- systemd：菜单 11 执行 `journalctl -u mihomo -o cat -f`，实时跟踪内核输出，`Ctrl+C` 退出。
-- OpenRC：菜单 11 执行 `logread -f | grep -i mihomo`，实时跟踪 syslog 里带 `mihomo` 标签的行。日志来自 `mihomo.openrc` 的 `output_logger` / `error_logger`——`supervise-daemon` 本身不捕获子进程输出，不转发到 syslog 就一条日志都不会产生。
-- init 系统不受支持时，菜单 11 报错退出，需自行查找服务的输出位置。
+- systemd：内核输出由 journald 收集，用 `journalctl` 查看。
+- OpenRC：内核输出由 `mihomo.openrc` 的 `output_logger` / `error_logger` 转发到 syslog，按 `mihomo` 标签过滤。`supervise-daemon` 本身不捕获子进程输出，不转发到 syslog 就一条日志都不会产生。
 
 手动查看：
 
@@ -296,7 +296,7 @@ logread -f | grep -i mihomo               # OpenRC：实时跟踪
 logread | grep -i mihomo | tail -n 50     # OpenRC：最近 50 行
 ```
 
-**OpenRC 的附加前提是 syslog 服务在运行**：Alpine 默认的 busybox syslogd 就够用，用 `rc-service syslog status` 确认；精简镜像里可能没启用，需要 `rc-update add syslog boot && rc-service syslog start`。syslog 没跑时 `logread` 无内容，菜单 11 会提示先启动它。
+**OpenRC 的附加前提是 syslog 服务在运行**：Alpine 默认的 busybox syslogd 就够用，用 `rc-service syslog status` 确认；精简镜像里可能没启用，需要 `rc-update add syslog boot && rc-service syslog start`。syslog 没跑时 `logread` 读不到日志。
 
 管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示统一按 init 系统给出——systemd 是 `journalctl -u mihomo -n 50`，OpenRC 是 `logread | grep -i mihomo`。
 
@@ -580,7 +580,7 @@ apk add --no-cache tzdata && \
 
 **Alpine 上 `systemctl` 不存在**
 
-Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo default`，日志用菜单 11，或直接 `logread | grep -i mihomo`（需要 syslog 服务在运行）。
+Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自启用 `rc-update add mihomo default`，日志用 `logread | grep -i mihomo` 查看（需要 syslog 服务在运行）。
 
 ---
 

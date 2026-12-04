@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : install.sh
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
-# date   : 2026-12-02 09:50:36
+# date   : 2026-12-04 08:35:12
 # author : ChatGPT JK789
-# ver    : 2.6.8
+# ver    : 2.6.10
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.8"
+readonly SCRIPT_VERSION="2.6.10"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -193,8 +193,9 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# 安装流程总步骤数，用于 step 输出进度序号；必须与 install_mihomo 中的 step 调用次数一致。
-readonly STEP_TOTAL=11
+# 安装流程总步骤数，用于 step 输出进度序号；必须与 install_mihomo 中的 step 调用次数一致
+# （tests/smoke.sh 会比对两处数量，改流程时同步改这里）。
+readonly STEP_TOTAL=10
 step_cur=0
 
 # 打印带序号的步骤标题，序号自动递增。
@@ -902,6 +903,14 @@ wait_active() { # $1=最多等待秒数，默认 10
     return 1
 }
 
+# 按 init 系统给出统一的日志查看命令，供启动失败提示复用。
+log_view_cmd() {
+    case "$init_sys" in
+        openrc) printf '%s' 'logread | grep -i mihomo' ;;
+        *)      printf '%s' 'journalctl -u mihomo -n 50' ;;
+    esac
+}
+
 # 版本号既可能是 1.19.2 这类语义化版本，也可能是 alpha-<哈希> 这类构建标识，
 # 因此只校验"可作为文件名且不含路径/引号/尖括号"，避免误杀合法版本。
 valid_version() {
@@ -1369,12 +1378,15 @@ backup_config() {
 
 # 锚定 proxy-providers 段统计订阅数量。
 count_providers() { # $1=文件，缺省为当前配置
+    local file="${1:-$CONFIG_FILE}"
+    # 文件缺失时直接返回 0：awk 打不开文件会报错并以非 0 退出，调用点会被误判为失败
+    [[ -f "$file" ]] || { printf '0'; return 0; }
     awk '
         /^proxy-providers:[[:space:]]*$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ { c++ }
         END { print c + 0 }
-    ' "${1:-$CONFIG_FILE}"
+    ' "$file"
 }
 
 # 交互收集单个机场信息，输出 provider 配置块。
@@ -1649,7 +1661,7 @@ apply_config() { # $1=备份路径
     sleep 1
     if ! wait_active 10; then
         log_error "服务未处于运行状态"
-        log_error "排查：journalctl -u mihomo -n 50"
+        log_error "排查：$(log_view_cmd)"
         if [[ -n "$bak" && -f "$bak" ]]; then
             rollback_config "$bak" || true
             # 回滚后的重启属于失败补救：此处失败不再覆盖上面的原始错误，只由调用方返回失败。
@@ -1981,11 +1993,11 @@ install_default_config_only() {
     fi
 
     if ! service_do restart; then
-        log_error "服务启动失败，请查看日志：journalctl -u mihomo -n 50"
+        log_error "服务启动失败，请查看日志：$(log_view_cmd)"
         return 1
     fi
     if ! wait_active 10; then
-        log_error "服务未处于运行状态，请查看日志：journalctl -u mihomo -n 50"
+        log_error "服务未处于运行状态，请查看日志：$(log_view_cmd)"
         return 1
     fi
 
@@ -2085,7 +2097,10 @@ install_mihomo() {
         if is_interactive; then
             read_input ans "请选择 [y/n，默认 y]: "
         else
-            log_info "非交互环境，默认下载默认配置并添加订阅"
+            # 非交互（管道 / 无 TTY）无法输入订阅链接：默认只装默认配置，
+            # 否则 read 遇 EOF 会让 read_input 直接 exit 130，把安装留在"有内核无配置"状态。
+            ans="n"
+            log_info "非交互环境，仅安装默认配置（订阅请在安装后用 mihomo 菜单 10 添加）"
         fi
         ans=${ans:-y}
         case "$ans" in
@@ -2096,7 +2111,7 @@ install_mihomo() {
                 log_warn "已跳过订阅配置，仅安装默认配置"
                 if ! install_default_config_only; then
                     log_warn "默认配置安装失败，服务可能无法启动"
-                    log_info "请手动准备配置放到 ${CONFIG_FILE} 后执行：systemctl restart mihomo"
+                    log_info "请手动准备配置放到 ${CONFIG_FILE}，再执行 mihomo 菜单 6 重启服务"
                 fi
                 ;;
         esac

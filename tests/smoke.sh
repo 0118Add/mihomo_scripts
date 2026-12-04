@@ -2,7 +2,7 @@
 
 # --------------------------------------------------
 # name   : tests/smoke.sh
-# desc   : 静态自检 —— 结构 / 语法 / 行尾 / 版本 / 固定 main 来源 / 内核通道
+# desc   : 静态自检 —— 结构 / 语法 / 行尾 / 版本 / 固定 main 来源 / 内核通道 / 关键路径回归
 #          不安装、不改系统、不需要 root，本地与 CI 共用同一份
 # usage  : bash tests/smoke.sh
 # 发布模型：
@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/9 根目录资源'
+title '1/10 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/9 目录结构（根目录单一来源）'
+title '2/10 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/9 bash 语法'
+title '3/10 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/9 行尾必须为 LF'
+title '4/10 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/9 版本号一致性'
+title '5/10 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/9 固定 main 来源（无脚本通道）'
+title '6/10 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/9 mihomo 内核通道 stable / alpha 保留'
+title '7/10 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/9 可执行位 / shellcheck'
+title '8/10 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -223,19 +223,133 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/9 OpenRC 日志转发与查看 ----------
+# ---------- 9/10 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/9 OpenRC 日志转发与查看'
+title '9/10 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
 else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
-if grep -q 'logread' "${ROOT_DIR}/mihomo.sh"; then
-    ok 'mihomo.sh 提供 OpenRC 日志查看入口'
+
+# ---------- 10/10 关键路径回归 ----------
+# 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
+title '10/10 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+
+# 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
+fn_body() { # $1=文件 $2=函数名
+    awk -v fn="$2" 'index($0, fn "()") == 1 { f = 1 } f { print } f && /^}$/ { exit }' "$1"
+}
+
+# STEP_TOTAL 必须等于 install_mihomo 内 step 调用次数，否则进度序号永远走不满。
+step_total="$(awk -F= '/^readonly STEP_TOTAL=/ { gsub(/[^0-9]/, "", $2); print $2; exit }' "${ROOT_DIR}/install.sh")"
+step_calls="$(awk '/^install_mihomo\(\)/ { f = 1 } f && /^[[:space:]]*step "/ { c++ } f && /^}$/ { f = 0 } END { print c + 0 }' "${ROOT_DIR}/install.sh")"
+if [[ -n "$step_total" && "$step_total" == "$step_calls" ]]; then
+    ok "STEP_TOTAL 与 step 调用次数一致（${step_calls}）"
 else
-    bad 'mihomo.sh 缺少 OpenRC 日志查看入口（logread）'
+    bad "STEP_TOTAL=${step_total:-?} 与 step 调用次数 ${step_calls} 不一致"
+fi
+
+# 非交互安装无法输入订阅：分支内必须是 ans="n"，否则 read 遇 EOF 会 exit 130 中断安装。
+if grep -B3 '非交互环境，仅安装默认配置' "${ROOT_DIR}/install.sh" | grep -q 'ans="n"'; then
+    ok '非交互安装默认只装默认配置（ans="n"）'
+else
+    bad '非交互安装仍可能进入订阅输入（未见 ans="n"）'
+fi
+
+# 配置缺失时不得走到 awk：count_providers 必须直接返回 0。
+guard="[[ ! -f \"\$CONFIG_FILE\" ]]"
+if grep -Fq -- "$guard" <<<"$(fn_body "${ROOT_DIR}/mihomo.sh" select_provider)" \
+    && grep -Fq -- "$guard" <<<"$(fn_body "${ROOT_DIR}/mihomo.sh" delete_provider)"; then
+    ok '修改 / 删除订阅前校验配置文件存在'
+else
+    bad '修改或删除订阅缺少配置文件存在性校验'
+fi
+cp_body="$(fn_body "${ROOT_DIR}/mihomo.sh" count_providers)"
+if [[ -z "$cp_body" ]]; then
+    bad '未能提取 count_providers 函数体'
+else
+    tmp_dir="$(mktemp -d)"
+    missing_rc=0
+    missing_out="$(CONFIG_FILE="${tmp_dir}/absent.yaml" bash -c "${cp_body}"$'\n''printf "%s" "$(count_providers)"' 2>&1)" || missing_rc=$?
+    if [[ "$missing_rc" -eq 0 && "$missing_out" == "0" ]]; then
+        ok 'count_providers 对缺失文件返回 0（不报 awk 错误）'
+    else
+        bad "count_providers 处理缺失文件异常（rc=${missing_rc}，输出：${missing_out}）"
+    fi
+    {
+        printf 'proxy-providers:\n'
+        printf '  provider_01:\n    type: http\n'
+        printf '  provider_02:\n    type: http\n'
+        printf 'proxy-groups:\n  - name: x\n'
+    } >"${tmp_dir}/ok.yaml"
+    present_out="$(CONFIG_FILE="${tmp_dir}/ok.yaml" bash -c "${cp_body}"$'\n''printf "%s" "$(count_providers)"' 2>&1)" || true
+    if [[ "$present_out" == "2" ]]; then
+        ok 'count_providers 正常配置仍统计为 2'
+    else
+        bad "count_providers 对正常配置统计错误（输出：${present_out}）"
+    fi
+    rm -rf -- "$tmp_dir"
+
+    # 边界：显式传入存在文件时以入参为准，不被默认值覆盖。
+    tmp_dir="$(mktemp -d)"
+    printf 'proxy-providers:\n  provider_01:\n    type: http\n' >"${tmp_dir}/one.yaml"
+    arg_out="$(CONFIG_FILE="${tmp_dir}/absent.yaml" bash -c "${cp_body}"$'\n''printf "%s" "$(count_providers "$1")"' _ "${tmp_dir}/one.yaml" 2>&1)" || true
+    if [[ "$arg_out" == "1" ]]; then
+        ok 'count_providers 优先使用传入文件参数'
+    else
+        bad "count_providers 未按传入文件统计（输出：${arg_out}）"
+    fi
+    rm -rf -- "$tmp_dir"
+fi
+
+# 启动失败提示必须按 init 系统给出：journalctl 只允许出现在 log_view_cmd 定义里。
+for f in "${FILES[@]}"; do
+    [[ -f "${ROOT_DIR}/${f}" ]] || continue
+    hits="$(grep -c 'journalctl -u mihomo -n 50' "${ROOT_DIR}/${f}" || true)"
+    if [[ "$hits" == "1" ]] && grep -q 'journalctl -u mihomo -n 50' <<<"$(fn_body "${ROOT_DIR}/${f}" log_view_cmd)"; then
+        ok "${f} 的 journalctl 提示只出现在 log_view_cmd"
+    else
+        bad "${f} 仍有硬编码 journalctl 提示（出现 ${hits} 次）"
+    fi
+done
+if grep -v '^[[:space:]]*#' "${ROOT_DIR}/install.sh" | grep -q 'systemctl restart mihomo'; then
+    bad 'install.sh 仍提示 systemctl restart mihomo（OpenRC 下无效）'
+else
+    ok 'install.sh 未硬编码 systemctl 重启命令'
+fi
+
+# log_view_cmd 是共享函数：两份脚本必须完全一致，且按 init 系统返回不同命令。
+lv_install="$(fn_body "${ROOT_DIR}/install.sh" log_view_cmd)"
+lv_mihomo="$(fn_body "${ROOT_DIR}/mihomo.sh" log_view_cmd)"
+if [[ -n "$lv_install" && "$lv_install" == "$lv_mihomo" ]]; then
+    ok 'log_view_cmd 两份脚本一致'
+else
+    bad 'log_view_cmd 两份脚本不一致'
+fi
+ac_install="$(fn_body "${ROOT_DIR}/install.sh" apply_config)"
+ac_mihomo="$(fn_body "${ROOT_DIR}/mihomo.sh" apply_config)"
+if [[ -n "$ac_install" && "$ac_install" == "$ac_mihomo" ]]; then
+    ok 'apply_config 两份脚本一致'
+else
+    bad 'apply_config 两份脚本不一致'
+fi
+if [[ -n "$lv_mihomo" ]]; then
+    openrc_cmd="$(init_sys=openrc bash -c "${lv_mihomo}"$'\n''log_view_cmd' 2>&1)" || true
+    systemd_cmd="$(init_sys=systemd bash -c "${lv_mihomo}"$'\n''log_view_cmd' 2>&1)" || true
+    if [[ "$openrc_cmd" == 'logread | grep -i mihomo' && "$systemd_cmd" == 'journalctl -u mihomo -n 50' ]]; then
+        ok 'log_view_cmd 按 init 系统返回对应命令'
+    else
+        bad "log_view_cmd 返回值异常（openrc=${openrc_cmd}，systemd=${systemd_cmd}）"
+    fi
+fi
+
+# Issue 模板的日志说明必须与 2.6.8 起的 syslog 方案一致。
+if grep -q '/var/log/mihomo.log' "${ROOT_DIR}/.github/ISSUE_TEMPLATE/bug_report.yml"; then
+    bad 'Issue 模板仍指向已不再写入的 /var/log/mihomo.log'
+else
+    ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
 # ---------- 汇总 ----------
