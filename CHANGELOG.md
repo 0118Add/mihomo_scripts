@@ -1,8 +1,16 @@
 # 更新日志
 
-格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [2.6.11] - 2026-12-04
 
-约定：脚本与配套文件固定从 GitHub `main` 分支获取，版本号为三段式 `X.Y.Z`；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本发布来源无关。条目按「新增 / 变更 / 修复 / 移除 / 安全 / 测试」分类，只写用户可感知的变化。
+### 变更
+
+- 2.6.0 之前的记录不再保留，只维护 2.6.0 起的条目。
+
+### 测试
+
+- Bash 语法检查通过。
+- ShellCheck 检查通过。
+- 冒烟测试通过。
 
 ## [2.6.10] - 2026-12-04
 
@@ -151,18 +159,3 @@
 
 - 安装脚本与配套文件移到仓库根目录，旧路径不再发布，旧版安装需按新地址重装一次。
 - 覆盖安装保留机场订阅与面板密钥，其余配置项恢复默认；配置写操作前备份为 `config.yaml.bak`，校验不通过时不覆盖原文件。
-
-## [2.5.3] - 2026-11-22
-
-### 新增
-
-- 仓库从 `Tools` 拆分为独立的 mihomo 脚本仓库，`tests/smoke.sh`、GitHub Actions CI、`.gitignore`、`.gitattributes`、PR / Issue 模板一并建立。
-
-### 变更
-
-- 默认配置与服务模板从 `Config/`、`Service/` 子目录提到仓库根目录（`mihomo.yaml`、`mihomo.service`、`mihomo.openrc`）。
-- 脚本内仓库地址迁移到 `Abcd789JK/mihomo_scripts`。
-
-### 修复
-
-- `mihomo.service`、`mihomo.openrc` 原为 CRLF 行尾，systemd / OpenRC 会把 `\r` 读进路径导致启动失败，已统一为 LF。
