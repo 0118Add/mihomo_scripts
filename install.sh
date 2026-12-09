@@ -56,8 +56,8 @@ readonly SERVICE_OPENRC="/etc/init.d/mihomo"
 readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
 
 # 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
-readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
-readonly SHELL_REPO="Abcd789JK/mihomo_scripts"
+readonly REPO_URL="https://raw.githubusercontent.com/0118Add/mihomo_scripts"
+readonly SHELL_REPO="0118Add/mihomo_scripts"
 readonly REPO_RAW="${REPO_URL}/main"
 readonly CONFIG_URL="${REPO_RAW}/config.yaml"
 readonly SERVICE_URL_SYSTEMD="${REPO_RAW}/mihomo.service"
