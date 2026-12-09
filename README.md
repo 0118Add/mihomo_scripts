@@ -13,7 +13,7 @@
 以 root 执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/0118Add/mihomo_scripts/main/install.sh)
 ```
 
 > 在 PVE / LXC 容器中安装前，需要先给容器直通 TUN，完整步骤与截图见 [pve-tun.md](./pve-tun.md)。
