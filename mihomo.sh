@@ -66,8 +66,8 @@ readonly LOGCLEAN_TIMER="/etc/systemd/system/mihomo-logclean.timer"
 readonly LOGCLEAN_PERIODIC="/etc/periodic/daily/mihomo-logclean"
 
 # 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
-readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
-readonly SHELL_REPO="Abcd789JK/mihomo_scripts"
+readonly REPO_URL="https://raw.githubusercontent.com/0118Add/mihomo_scripts"
+readonly SHELL_REPO="0118Add/mihomo_scripts"
 readonly REPO_RAW="${REPO_URL}/main"
 readonly CONFIG_URL="${REPO_RAW}/config.yaml"
 readonly SHELL_URL="${REPO_RAW}/mihomo.sh"
