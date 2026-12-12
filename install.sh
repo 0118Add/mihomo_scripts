@@ -5,7 +5,7 @@
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.11
+# ver    : 2.6.12
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.11"
+readonly SCRIPT_VERSION="2.6.12"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -83,6 +83,7 @@ init_sys=""
 arch=""
 arch_raw=""
 version=""
+version_hint=""        # 调用方已查到的版本号；fetch_mihomo_binary 用完即清，避免重复查询
 channel=""             # 空=未指定（交互询问，默认 stable）；stable=正式版 / alpha=测试版（内核通道）
 ipv4=""
 use_cdn=false
@@ -461,6 +462,11 @@ install_dependencies() {
     if [[ "$pkg_mgr" == "none" ]]; then
         log_warn "跳过依赖安装（未识别的包管理器）"
     else
+        # 全新系统或刚建的容器软件包列表可能是空的，先更新一次，否则 unzip、jq 会装不上
+        if [[ "$pkg_mgr" == "apt" ]]; then
+            log_info "正在更新软件包列表..."
+            apt-get update -qq >/dev/null 2>&1 || log_warn "软件包列表更新失败，依赖可能装不上"
+        fi
         log_info "正在安装依赖：${core[*]}"
         pkg_install "${core[@]}" || log_warn "部分依赖安装失败，后续步骤可能受影响"
         # 时区数据：openSUSE 包名为 timezone，缺失仅影响日志时间显示
@@ -554,8 +560,10 @@ http_redirect() { # $1=URL $2=总超时
             --connect-timeout 8 --max-time "$2" "$1" 2>/dev/null || true
     else
         local loc
-        loc=$(wget --max-redirect=0 --server-response --spider "$1" 2>&1 \
-                | sed -n 's/^[[:space:]]*[Ll]ocation: *//p' | tr -d '\r' || true)
+        # 不用 --max-redirect=0：BusyBox wget 不认这个选项。
+        # 让 wget 跟随跳转并打印每一跳的响应头，只取第一条 Location。
+        loc=$(wget --server-response --spider --timeout="$2" -t 1 "$1" 2>&1 \
+                | sed -n 's/^[[:space:]]*[Ll]ocation: *//p' | head -n 1 | tr -d '\r' || true)
         printf '%s' "${loc%%[[:space:]]*}"
     fi
 }
@@ -579,7 +587,9 @@ check_network() {
     log_warn "直连探测失败，优先尝试镜像加速"
 }
 
-# 地址解析：直连优先 → 镜像兜底，并缓存可用前缀。
+# 地址解析：直连优先 → 镜像兜底。
+# 注意：调用方都是 resolved=$(resolve_url ...)，函数在子 shell 里执行，
+# 这里对 url_prefix 的赋值带不回调用方；真正生效的前缀由 pick_fastest_source 设置。
 # $2=探测函数，默认 probe_url。probe_url 是全量 GET 且只等 8 秒，
 # 仅适用于小文件；大资产（内核二进制、面板压缩包）必须传 probe_asset，
 # 用 HEAD + Range 探测，否则慢速网络下会把可达地址误判为不可达。
@@ -619,16 +629,23 @@ resolve_url() { # $1=url $2=探测函数
 }
 
 # 实测下载速度（KB/s），返回 0 表示不可用。
-# curl 分支用 --range 限取 1MB 并直接读取传输耗时；wget 不汇报耗时，
+# curl 分支用 --range 限取 1MB，按纯传输耗时（不含建连与跳转）计算；wget 不汇报耗时，
 # 改用 1 秒限时代理：取到的字节数即约等于 KB/s。
 measure_speed() { # $1=url
     local url="$1" res got
     if command_exists curl; then
         res=$(curl -fsSL --connect-timeout 4 --max-time 4 --range 0-1048575 \
-                  -o /dev/null -w '%{size_download} %{time_total}' "$url" 2>/dev/null || true)
+                  -o /dev/null -w '%{size_download} %{time_total} %{time_starttransfer}' "$url" 2>/dev/null || true)
         [[ -n "$res" ]] || { printf '0'; return 0; }
-        awk -v s="${res%% *}" -v t="${res##* }" \
-            'BEGIN { if (t + 0 <= 0) { print 0; exit } printf "%d", (s + 0) / 1024 / t }'
+        # 只算真正传数据的时间（总耗时 - 首字节时间）：建连、TLS 握手和跳转是固定开销，
+        # 样本只有 1MB 时算进去会让速度明显偏低。
+        awk -v r="$res" 'BEGIN {
+            n = split(r, a, " ")
+            if (n < 3 || a[1] + 0 <= 0) { print 0; exit }
+            t = a[2] - a[3]
+            if (t < 0.02) t = 0.02
+            printf "%d", a[1] / 1024 / t
+        }'
         return 0
     fi
     got=$(http_range_size "$url" 1048576 1)
@@ -800,7 +817,7 @@ check_ip_forward() {
         if [[ "$(sysctl_get "$key")" == "$val" ]]; then
             log_info "${key} 已开启"
         elif ! sysctl -w "${key}=${val}" >/dev/null 2>&1; then
-            log_warn "设置 ${key} 失败（系统可能不支持 IPv6），已跳过"
+            log_warn "设置 ${key} 失败（内核不支持，或当前环境不允许修改，如非特权容器），已跳过"
             continue
         else
             log_success "${key} 已开启"
@@ -892,11 +909,18 @@ service_is_active() {
 
 # 等待服务进入运行状态：systemd 处于 activating 时 is-active 返回非 0，
 # 启动稍慢就被单次判定为失败会导致配置被无谓回滚，故改为轮询。
+# 必须连续 3 次（约 3 秒）都是运行中才算成功：Restart=always 下服务启动后很快崩溃时，
+# 状态会在"启动中/运行中"之间来回跳，只看到一次运行中不能说明服务稳定。
 wait_active() { # $1=最多等待秒数，默认 10
-    local i limit="${1:-10}"
-    for ((i = 0; i < limit; i++)); do
+    local i ok=0 need=3 limit="${1:-10}"
+    for ((i = 0; i < limit + need; i++)); do
         if service_is_active; then
-            return 0
+            ok=$((ok + 1))
+            if (( ok >= need )); then
+                return 0
+            fi
+        else
+            ok=0
         fi
         sleep 1
     done
@@ -944,9 +968,10 @@ fetch_alpha_version() { # --fail + 格式校验
 # 因此增加 releases/latest 的 302 Location 兜底（走 github.com 本体，镜像可代理）。
 # 获取正式版版本号。
 fetch_latest_version() { # 校验 null 与空值
-    local v raw resolved tag m
-    if resolved=$(resolve_url "$MIHOMO_API" 2>/dev/null); then
-        raw=$(http_get "$resolved" 10 30 2>/dev/null || true)
+    local v raw tag m
+    # 直接请求、不先探测：先探测会让每次查询多花一次 API 配额（未认证 60 次/时）。
+    raw=$(http_get "$MIHOMO_API" 10 30 2>/dev/null || true)
+    if [[ -n "$raw" ]]; then
         v=$(printf '%s' "$raw" | jq -r '.tag_name // empty' 2>/dev/null || true)
         v=${v#v}
         if [[ -n "$v" && "$v" != "null" ]] && valid_version "$v"; then
@@ -1030,11 +1055,11 @@ verify_binary() {
 # 仅用于正式版；测试版仍走 Prerelease-Alpha/checksums.txt。
 # 输出小写十六进制摘要；jq 缺失、API 不可达、字段为空时输出空串。
 fetch_asset_digest() { # $1=资产名（如 mihomo-linux-amd64-compatible-v<版本>.gz）
-    local name="$1" resolved raw d
+    local name="$1" raw d
     command_exists jq || return 0
 
-    resolved=$(resolve_url "${MIHOMO_API_TAGS}/v${version}" 2>/dev/null) || return 0
-    raw=$(http_get "$resolved" 10 30 2>/dev/null || true)
+    # 校验值必须直连官方 API 获取：经镜像取等于让镜像自己证明自己。
+    raw=$(http_get "${MIHOMO_API_TAGS}/v${version}" 10 30 2>/dev/null || true)
     [[ -n "$raw" ]] || return 0
 
     d=$(printf '%s' "$raw" | jq -r --arg n "$name" \
@@ -1070,6 +1095,9 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
             local resolved
             if resolved=$(resolve_url "$sums_url" 2>/dev/null); then
                 sums=$(http_get "$resolved" 8 30 2>/dev/null || true)
+                if [[ -n "$sums" && "$resolved" != "$sums_url" ]]; then
+                    log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
+                fi
             fi
         fi
         # 兼容常见格式：<hash>  <file>、<hash> *<file>、<hash>  ./<file>；
@@ -1161,7 +1189,10 @@ fetch_mihomo_binary() {
     local c url gz
     base=""
 
-    if [[ "$channel" == "alpha" ]]; then
+    if [[ -n "${version_hint:-}" ]]; then
+        version="$version_hint"
+        version_hint=""
+    elif [[ "$channel" == "alpha" ]]; then
         version=$(fetch_alpha_version) || { log_error "获取测试版版本号失败，请检查网络"; return 1; }
     else
         version=$(fetch_latest_version) || { log_error "获取正式版版本号失败，请检查网络"; return 1; }
@@ -1222,8 +1253,8 @@ fetch_mihomo_binary() {
     fi
 
     # 新内核必须能解析现有配置；现有配置本身不合法时不阻断升级
-    if [[ -f "$CONFIG_FILE" ]] && "$BIN_FILE" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
-        if ! "${ROOT_DIR}/${base}" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
+    if [[ -f "$CONFIG_FILE" ]] && "$BIN_FILE" -d "$ROOT_DIR" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
+        if ! "${ROOT_DIR}/${base}" -d "$ROOT_DIR" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
             log_error "新内核无法解析现有配置，已中止（当前版本未改动）"
             rm -f -- "${ROOT_DIR}/${base}"
             return 1
@@ -1382,7 +1413,7 @@ count_providers() { # $1=文件，缺省为当前配置
     # 文件缺失时直接返回 0：awk 打不开文件会报错并以非 0 退出，调用点会被误判为失败
     [[ -f "$file" ]] || { printf '0'; return 0; }
     awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ { c++ }
         END { print c + 0 }
@@ -1460,7 +1491,7 @@ normalize_config() { # $1=配置文件
 # 用 mihomo 自身校验配置，失败时打印原因。
 config_test() { # $1=配置文件
     local out
-    if ! out=$("$BIN_FILE" -t -f "$1" 2>&1); then
+    if ! out=$("$BIN_FILE" -d "$ROOT_DIR" -t -f "$1" 2>&1); then
         printf '%s\n' "$out" | tail -n 20 >&2
         return 1
     fi
@@ -1484,7 +1515,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
 
     before=$(count_providers "$src")
 
-    if grep -q '^proxy-providers:[[:space:]]*$' "$src"; then
+    if grep -Eq '^proxy-providers:[[:space:]]*(#.*)?$' "$src"; then
         # 追加到段末，并把整段重排为规范缩进（provider 键 2 空格、子键 4 空格、
         # additional-prefix 6 空格），段内空行一律去掉。
         # 这样无论原文件是脚本生成还是手工编辑过缩进，追加后都能与既有条目对齐，
@@ -1506,7 +1537,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
             END {
                 s = 0; e = 0
                 for (i = 1; i <= NR; i++) {
-                    if (s == 0 && lines[i] ~ /^proxy-providers:[[:space:]]*$/) { s = i; continue }
+                    if (s == 0 && lines[i] ~ /^proxy-providers:[[:space:]]*(#.*)?$/) { s = i; continue }
                     if (s > 0 && lines[i] ~ /^[^[:space:]#]/) { e = i; break }
                 }
                 if (s == 0) { for (i = 1; i <= NR; i++) print lines[i]; exit }
@@ -1600,7 +1631,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
 
     # 数量校验看不出重复键：同名 provider 会写出两份并互相覆盖，必须单独拦一次。
     dup=$(awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             if (seen[$1]++) { print $1; exit }
@@ -1723,7 +1754,18 @@ read_controller_secret() { # $1=配置文件
         /^secret:[[:space:]]*/ {
             v = $0
             sub(/^secret:[[:space:]]*/, "", v)
-            gsub("[[:space:]\"" q "]", "", v)
+            sub(/[[:space:]]+$/, "", v)
+            c = substr(v, 1, 1)
+            if (c == "\"" || c == q) {
+                # 带引号：取到配对的结束引号为止，后面的行尾注释丢弃
+                v = substr(v, 2)
+                p = index(v, c)
+                if (p > 0) v = substr(v, 1, p - 1)
+            } else {
+                # 不带引号：去掉行尾的 " #注释"
+                sub(/[[:space:]]+#.*$/, "", v)
+                if (v ~ /^#/) v = ""
+            }
             if (v != "") print v
             exit
         }
@@ -1846,7 +1888,7 @@ panel_url() {
 # 这里若带上段头会与它形成重复键，导致 YAML 解析失败。
 extract_providers() { # $1=配置文件；无该段时输出为空
     awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { exit }
         f                               { print }
     ' "$1"
@@ -2129,7 +2171,7 @@ install_mihomo() {
     fi
     hr
     printf '%s\n' "${COLOR_CYAN}后续操作${COLOR_RESET}"
-    cmd_row "mihomo"  "进入交互管理菜单（安装、更新、卸载、配置、日志）"
+    cmd_row "mihomo"  "进入交互管理菜单（安装、更新、卸载、配置）"
     hr
 
     # 只在成功横幅打印完之后删除自身：失败路径要保留脚本以便重试，
@@ -2225,24 +2267,38 @@ parse_args() {
 choose_channel() {
     [[ -n "$channel" ]] && return 0
 
+    # 覆盖安装时默认沿用当前内核通道，避免测试版被悄悄换回正式版
+    local def="stable" cur=""
+    if [[ -f "$VERSION_FILE" ]]; then
+        cur=$(cat "$VERSION_FILE" 2>/dev/null || true)
+        [[ "$cur" == *alpha* ]] && def="alpha"
+    fi
+
     if ! is_interactive; then
-        channel="stable"
+        channel="$def"
         return 0
     fi
 
     printf '\n'
     hr
     printf '%s\n' "${COLOR_CYAN}请选择要安装的内核通道${COLOR_RESET}"
-    printf '%s\n' "${COLOR_GREEN}1${COLOR_RESET}. 正式版 stable（默认）"
-    printf '%s\n' "${COLOR_GREEN}2${COLOR_RESET}. 测试版 alpha"
+    local d1="" d2="" dn="1"
+    if [[ "$def" == "alpha" ]]; then
+        d2="（默认，当前已安装）"; dn="2"
+    else
+        d1="（默认）"
+    fi
+    printf '%s\n' "${COLOR_GREEN}1${COLOR_RESET}. 正式版 stable${d1}"
+    printf '%s\n' "${COLOR_GREEN}2${COLOR_RESET}. 测试版 alpha${d2}"
     hr
 
     local ans=""
-    read_input ans "请输入选项 [1]: "
+    read_input ans "请输入选项 [${dn}]: "
     ans=${ans//[[:space:]]/}
     case "$ans" in
-        2|a|A|alpha|Alpha) channel="alpha" ;;
-        *)                 channel="stable" ;;
+        2|a|A|alpha|Alpha)   channel="alpha" ;;
+        1|s|S|stable|Stable) channel="stable" ;;
+        *)                   channel="$def" ;;
     esac
     # channel_name 已包含中文名与英文代号（如「正式版（stable）」），此处不再重复拼接通道值
     log_info "已选择：$(channel_name "$channel")"

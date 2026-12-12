@@ -131,37 +131,37 @@ proxy-groups:
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)港|hk|hongkong|hong kong"
+    filter: "(?i)🇭🇰|港|(?<![a-z])hkg?(?![a-z])|hongkong|hong kong"
 
   - name: 台湾
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)台|tw|taiwan"
+    filter: "(?i)🇹🇼|台湾|台灣|(?<![a-z])twn?(?![a-z])|taiwan"
 
   - name: 日本
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)日|jp|japan"
+    filter: "(?i)🇯🇵|日本|(?<![a-z])jpn?(?![a-z])|japan"
 
   - name: 美国
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)美|us|unitedstates|united states"
+    filter: "(?i)🇺🇸|美|(?<![a-z])usa?(?![a-z])|unitedstates|united states"
 
   - name: 新加坡
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)(新|sg|singapore)"
+    filter: "(?i)🇸🇬|新加坡|(?<![a-z])sgp?(?![a-z])|singapore"
 
   - name: 其它地区
     type: select
     include-all: true
     exclude-type: direct
-    filter: "(?i)^(?!.*(?:🇭🇰|🇯🇵|🇺🇸|🇸🇬|🇨🇳|港|hk|hongkong|台|tw|taiwan|日|jp|japan|新|sg|singapore|美|us|unitedstates)).*"
+    filter: "(?i)^(?!.*(?:🇭🇰|🇹🇼|🇯🇵|🇺🇸|🇸🇬|🇨🇳|港|(?<![a-z])hkg?(?![a-z])|hongkong|hong kong|台湾|台灣|(?<![a-z])twn?(?![a-z])|taiwan|日本|(?<![a-z])jpn?(?![a-z])|japan|新加坡|(?<![a-z])sgp?(?![a-z])|singapore|美|(?<![a-z])usa?(?![a-z])|unitedstates|united states)).*"
 
   - name: 全部节点
     type: select

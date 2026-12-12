@@ -5,7 +5,7 @@
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.11
+# ver    : 2.6.12
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.11"
+readonly SCRIPT_VERSION="2.6.12"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -92,6 +92,7 @@ init_sys=""
 arch=""
 arch_raw=""
 version=""
+version_hint=""        # 调用方已查到的版本号；fetch_mihomo_binary 用完即清，避免重复查询
 channel=""             # stable=正式版内核 / alpha=测试版内核
 ipv4=""
 ipv6=""
@@ -395,11 +396,18 @@ service_is_active() {
 
 # 等待服务进入运行状态：systemd 处于 activating 时 is-active 返回非 0，
 # 启动稍慢就被单次判定为失败会导致配置被无谓回滚，故改为轮询。
+# 必须连续 3 次（约 3 秒）都是运行中才算成功：Restart=always 下服务启动后很快崩溃时，
+# 状态会在"启动中/运行中"之间来回跳，只看到一次运行中不能说明服务稳定。
 wait_active() { # $1=最多等待秒数，默认 10
-    local i limit="${1:-10}"
-    for ((i = 0; i < limit; i++)); do
+    local i ok=0 need=3 limit="${1:-10}"
+    for ((i = 0; i < limit + need; i++)); do
         if service_is_active; then
-            return 0
+            ok=$((ok + 1))
+            if (( ok >= need )); then
+                return 0
+            fi
+        else
+            ok=0
         fi
         sleep 1
     done
@@ -496,8 +504,10 @@ http_redirect() { # $1=URL $2=总超时
             --connect-timeout 8 --max-time "$2" "$1" 2>/dev/null || true
     else
         local loc
-        loc=$(wget --max-redirect=0 --server-response --spider "$1" 2>&1 \
-                | sed -n 's/^[[:space:]]*[Ll]ocation: *//p' | tr -d '\r' || true)
+        # 不用 --max-redirect=0：BusyBox wget 不认这个选项。
+        # 让 wget 跟随跳转并打印每一跳的响应头，只取第一条 Location。
+        loc=$(wget --server-response --spider --timeout="$2" -t 1 "$1" 2>&1 \
+                | sed -n 's/^[[:space:]]*[Ll]ocation: *//p' | head -n 1 | tr -d '\r' || true)
         printf '%s' "${loc%%[[:space:]]*}"
     fi
 }
@@ -521,7 +531,9 @@ check_network() {
     log_warn "直连探测失败，优先尝试镜像加速"
 }
 
-# 地址解析：直连优先 → 镜像兜底，并缓存可用前缀。
+# 地址解析：直连优先 → 镜像兜底。
+# 注意：调用方都是 resolved=$(resolve_url ...)，函数在子 shell 里执行，
+# 这里对 url_prefix 的赋值带不回调用方；真正生效的前缀由 pick_fastest_source 设置。
 # $2=探测函数，默认 probe_url。probe_url 是全量 GET 且只等 8 秒，
 # 仅适用于小文件；大资产（内核二进制、面板压缩包）必须传 probe_asset，
 # 用 HEAD + Range 探测，否则慢速网络下会把可达地址误判为不可达。
@@ -561,16 +573,23 @@ resolve_url() { # $1=url $2=探测函数
 }
 
 # 实测下载速度（KB/s），返回 0 表示不可用。
-# curl 分支用 --range 限取 1MB 并直接读取传输耗时；wget 不汇报耗时，
+# curl 分支用 --range 限取 1MB，按纯传输耗时（不含建连与跳转）计算；wget 不汇报耗时，
 # 改用 1 秒限时代理：取到的字节数即约等于 KB/s。
 measure_speed() { # $1=url
     local url="$1" res got
     if command_exists curl; then
         res=$(curl -fsSL --connect-timeout 4 --max-time 4 --range 0-1048575 \
-                  -o /dev/null -w '%{size_download} %{time_total}' "$url" 2>/dev/null || true)
+                  -o /dev/null -w '%{size_download} %{time_total} %{time_starttransfer}' "$url" 2>/dev/null || true)
         [[ -n "$res" ]] || { printf '0'; return 0; }
-        awk -v s="${res%% *}" -v t="${res##* }" \
-            'BEGIN { if (t + 0 <= 0) { print 0; exit } printf "%d", (s + 0) / 1024 / t }'
+        # 只算真正传数据的时间（总耗时 - 首字节时间）：建连、TLS 握手和跳转是固定开销，
+        # 样本只有 1MB 时算进去会让速度明显偏低。
+        awk -v r="$res" 'BEGIN {
+            n = split(r, a, " ")
+            if (n < 3 || a[1] + 0 <= 0) { print 0; exit }
+            t = a[2] - a[3]
+            if (t < 0.02) t = 0.02
+            printf "%d", a[1] / 1024 / t
+        }'
         return 0
     fi
     got=$(http_range_size "$url" 1048576 1)
@@ -741,9 +760,10 @@ fetch_alpha_version() { # --fail + 格式校验
 # 因此增加 releases/latest 的 302 Location 兜底（走 github.com 本体，镜像可代理）。
 # 获取正式版版本号。
 fetch_latest_version() { # 校验 null 与空值
-    local v raw resolved tag m
-    if resolved=$(resolve_url "$MIHOMO_API" 2>/dev/null); then
-        raw=$(http_get "$resolved" 10 30 2>/dev/null || true)
+    local v raw tag m
+    # 直接请求、不先探测：先探测会让每次查询多花一次 API 配额（未认证 60 次/时）。
+    raw=$(http_get "$MIHOMO_API" 10 30 2>/dev/null || true)
+    if [[ -n "$raw" ]]; then
         v=$(printf '%s' "$raw" | jq -r '.tag_name // empty' 2>/dev/null || true)
         v=${v#v}
         if [[ -n "$v" && "$v" != "null" ]] && valid_version "$v"; then
@@ -789,11 +809,11 @@ verify_binary() {
 # 仅用于正式版；测试版仍走 Prerelease-Alpha/checksums.txt。
 # 输出小写十六进制摘要；jq 缺失、API 不可达、字段为空时输出空串。
 fetch_asset_digest() { # $1=资产名（如 mihomo-linux-amd64-compatible-v<版本>.gz）
-    local name="$1" resolved raw d
+    local name="$1" raw d
     command_exists jq || return 0
 
-    resolved=$(resolve_url "${MIHOMO_API_TAGS}/v${version}" 2>/dev/null) || return 0
-    raw=$(http_get "$resolved" 10 30 2>/dev/null || true)
+    # 校验值必须直连官方 API 获取：经镜像取等于让镜像自己证明自己。
+    raw=$(http_get "${MIHOMO_API_TAGS}/v${version}" 10 30 2>/dev/null || true)
     [[ -n "$raw" ]] || return 0
 
     d=$(printf '%s' "$raw" | jq -r --arg n "$name" \
@@ -829,6 +849,9 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
             local resolved
             if resolved=$(resolve_url "$sums_url" 2>/dev/null); then
                 sums=$(http_get "$resolved" 8 30 2>/dev/null || true)
+                if [[ -n "$sums" && "$resolved" != "$sums_url" ]]; then
+                    log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
+                fi
             fi
         fi
         # 兼容常见格式：<hash>  <file>、<hash> *<file>、<hash>  ./<file>；
@@ -1175,7 +1198,18 @@ read_controller_secret() { # $1=配置文件
         /^secret:[[:space:]]*/ {
             v = $0
             sub(/^secret:[[:space:]]*/, "", v)
-            gsub("[[:space:]\"" q "]", "", v)
+            sub(/[[:space:]]+$/, "", v)
+            c = substr(v, 1, 1)
+            if (c == "\"" || c == q) {
+                # 带引号：取到配对的结束引号为止，后面的行尾注释丢弃
+                v = substr(v, 2)
+                p = index(v, c)
+                if (p > 0) v = substr(v, 1, p - 1)
+            } else {
+                # 不带引号：去掉行尾的 " #注释"
+                sub(/[[:space:]]+#.*$/, "", v)
+                if (v ~ /^#/) v = ""
+            }
             if (v != "") print v
             exit
         }
@@ -1311,7 +1345,7 @@ count_providers() { # $1=文件，缺省为当前配置
     # 文件缺失时直接返回 0：awk 打不开文件会报错并以非 0 退出，调用点会被误判为失败
     [[ -f "$file" ]] || { printf '0'; return 0; }
     awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ { c++ }
         END { print c + 0 }
@@ -1322,7 +1356,7 @@ count_providers() { # $1=文件，缺省为当前配置
 next_provider_index() {
     local max
     max=$(awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             v = $1
@@ -1347,7 +1381,7 @@ list_providers() {
                 pname = ""
             }
         }
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { show(); f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             show()
@@ -1359,7 +1393,7 @@ list_providers() {
         f && cur != "" && /additional-prefix:/ {
             v = $0
             sub(/.*additional-prefix:[[:space:]]*/, "", v)
-            gsub(/["\[\]]/, "", v)
+            gsub(/[]["]/, "", v)
             pname = v
             next
         }
@@ -1372,7 +1406,7 @@ list_providers() {
 # 编号不存在时输出为空，调用方据此判断"选号有效性"。
 provider_key() { # $1=编号
     awk -v n="$1" '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             k = $1
@@ -1388,7 +1422,7 @@ provider_key() { # $1=编号
 # 存在时不可重编号，否则引用会失效。
 has_provider_refs() { # $1=文件
     awk '
-        /^proxy-providers:[[:space:]]*$/ { in_pp = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; next }
         in_pp && /^[^[:space:]#]/ { in_pp = 0 }
         !in_pp && /provider_[0-9]/ { found = 1 }
         END { exit(found ? 0 : 1) }
@@ -1439,7 +1473,7 @@ normalize_config() { # $1=配置文件
 # 用 mihomo 自身校验配置，失败时打印原因。
 config_test() { # $1=配置文件
     local out
-    if ! out=$("$BIN_FILE" -t -f "$1" 2>&1); then
+    if ! out=$("$BIN_FILE" -d "$ROOT_DIR" -t -f "$1" 2>&1); then
         printf '%s\n' "$out" | tail -n 20 >&2
         return 1
     fi
@@ -1558,7 +1592,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
 
     before=$(count_providers "$src")
 
-    if grep -q '^proxy-providers:[[:space:]]*$' "$src"; then
+    if grep -Eq '^proxy-providers:[[:space:]]*(#.*)?$' "$src"; then
         # 追加到段末，并把整段重排为规范缩进（provider 键 2 空格、子键 4 空格、
         # additional-prefix 6 空格），段内空行一律去掉。
         # 这样无论原文件是脚本生成还是手工编辑过缩进，追加后都能与既有条目对齐，
@@ -1580,7 +1614,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
             END {
                 s = 0; e = 0
                 for (i = 1; i <= NR; i++) {
-                    if (s == 0 && lines[i] ~ /^proxy-providers:[[:space:]]*$/) { s = i; continue }
+                    if (s == 0 && lines[i] ~ /^proxy-providers:[[:space:]]*(#.*)?$/) { s = i; continue }
                     if (s > 0 && lines[i] ~ /^[^[:space:]#]/) { e = i; break }
                 }
                 if (s == 0) { for (i = 1; i <= NR; i++) print lines[i]; exit }
@@ -1674,7 +1708,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
 
     # 数量校验看不出重复键：同名 provider 会写出两份并互相覆盖，必须单独拦一次。
     dup=$(awk '
-        /^proxy-providers:[[:space:]]*$/ { f = 1; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             if (seen[$1]++) { print $1; exit }
@@ -1753,28 +1787,31 @@ modify_provider() {
 
     # 名称留空时不改 additional-prefix：name 传空串，awk 内据此跳过该分支。
     # 缩进按原行保留，避免手工编辑过的配置被写成错误的层级。
-    awk -v target="$target" \
-        -v url="$(sanitize_yaml "$url")" \
-        -v name="$(sanitize_yaml "$name")" '
-        BEGIN { in_pp = 0; in_blk = 0 }
-        /^proxy-providers:[[:space:]]*$/ { in_pp = 1; print; next }
+    # 链接和名称用环境变量传入：awk -v 会再解释一遍反斜杠，把 \" 还原成 "，写出非法 YAML。
+    # 只替换订阅块的直接子项：child 记录块内第一行内容的缩进，
+    # 更深一层的 url:（如多行写法的 health-check）不动。
+    MH_URL="$(sanitize_yaml "$url")" MH_NAME="$(sanitize_yaml "$name")" \
+    awk -v target="$target" '
+        function indent_of(s) { sub(/[^[:space:]].*$/, "", s); return s }
+        BEGIN { in_pp = 0; in_blk = 0; child = ""; url = ENVIRON["MH_URL"]; name = ENVIRON["MH_NAME"] }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; print; next }
         in_pp && /^[^[:space:]#]/ { in_pp = 0; in_blk = 0 }
         in_pp {
             if ($0 ~ /^[[:space:]]+provider_[0-9]+:/) {
                 in_blk = ($1 == target)
+                child = ""
                 print
                 next
             }
-            if (in_blk && $0 ~ /^[[:space:]]+url:/) {
-                ind = $0
-                sub(/[^[:space:]].*$/, "", ind)
-                print ind "url: \"" url "\""
+            if (in_blk && child == "" && $0 !~ /^[[:space:]]*(#.*)?$/) {
+                child = indent_of($0)
+            }
+            if (in_blk && $0 ~ /^[[:space:]]+url:/ && indent_of($0) == child) {
+                print child "url: \"" url "\""
                 next
             }
             if (name != "" && in_blk && $0 ~ /^[[:space:]]+additional-prefix:/) {
-                ind = $0
-                sub(/[^[:space:]].*$/, "", ind)
-                print ind "additional-prefix: \"[" name "]\""
+                print indent_of($0) "additional-prefix: \"[" name "]\""
                 next
             }
         }
@@ -1861,7 +1898,7 @@ delete_provider() {
     tmp_files+=("$tmp")
     awk -v target="$target" '
         BEGIN { in_pp = 0; skipping = 0 }
-        /^proxy-providers:[[:space:]]*$/ { in_pp = 1; print; next }
+        /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; print; next }
         in_pp && /^[^[:space:]#]/ { in_pp = 0; skipping = 0 }
         in_pp {
             if ($0 ~ /^[[:space:]]+provider_[0-9]+:/) {
@@ -1886,7 +1923,7 @@ delete_provider() {
     else
         awk '
             BEGIN { in_pp = 0; n = 0 }
-            /^proxy-providers:[[:space:]]*$/ { in_pp = 1; print; next }
+            /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; print; next }
             in_pp && /^[^[:space:]#]/ { in_pp = 0 }
             in_pp && /^[[:space:]]+provider_[0-9]+:/ {
                 n++
@@ -2228,7 +2265,7 @@ reinstall_mihomo() {
     fi
 
     log_error "安装流程未完成，请检查上方错误输出"
-    log_info "可执行 systemctl status mihomo 确认服务状态；配置备份在 ${CONFIG_FILE}.bak"
+    log_info "可执行 $(log_view_cmd) 查看服务日志；配置备份在 ${CONFIG_FILE}.bak"
     return 1
 }
 
@@ -2278,7 +2315,10 @@ fetch_mihomo_binary() {
     local c url gz
     base=""
 
-    if [[ "$channel" == "alpha" ]]; then
+    if [[ -n "${version_hint:-}" ]]; then
+        version="$version_hint"
+        version_hint=""
+    elif [[ "$channel" == "alpha" ]]; then
         version=$(fetch_alpha_version) || { log_error "获取测试版版本号失败，请检查网络"; return 1; }
     else
         version=$(fetch_latest_version) || { log_error "获取正式版版本号失败，请检查网络"; return 1; }
@@ -2339,8 +2379,8 @@ fetch_mihomo_binary() {
     fi
 
     # 新内核必须能解析现有配置；现有配置本身不合法时不阻断升级
-    if [[ -f "$CONFIG_FILE" ]] && "$BIN_FILE" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
-        if ! "${ROOT_DIR}/${base}" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
+    if [[ -f "$CONFIG_FILE" ]] && "$BIN_FILE" -d "$ROOT_DIR" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
+        if ! "${ROOT_DIR}/${base}" -d "$ROOT_DIR" -t -f "$CONFIG_FILE" >/dev/null 2>&1; then
             log_error "新内核无法解析现有配置，已中止（当前版本未改动）"
             rm -f -- "${ROOT_DIR}/${base}"
             return 1
@@ -2362,10 +2402,11 @@ rollback_binary() { # $1=备份路径
     return 1
 }
 
-download_and_install() { # $1=alpha|stable
+download_and_install() { # $1=alpha|stable $2=已查到的版本号（可选）
     local bak
 
     channel="$1"
+    version_hint="${2:-}"
     detect_arch || return 1
     check_network
     fetch_mihomo_binary || return 1
@@ -2442,7 +2483,7 @@ update_mihomo() {
         log_warn "已取消升级"
         return 0
     fi
-    download_and_install "$channel"
+    download_and_install "$channel" "$latest"
 }
 
 # 在正式版与测试版之间切换内核。
@@ -2511,7 +2552,12 @@ uninstall_mihomo() {
         log_warn "未识别 init 系统，跳过服务停止与自启处理"
     else
         log_info "正在停止服务..."
-        service_do stop >/dev/null 2>&1 || failures=$((failures + 1))
+        # 服务单元不存在时 stop 也返回非 0，只有停完还在运行才算失败
+        if ! service_do stop >/dev/null 2>&1; then
+            if service_is_active; then
+                failures=$((failures + 1))
+            fi
+        fi
         service_enable_toggle disable >/dev/null 2>&1 || true
     fi
 
@@ -2575,7 +2621,7 @@ is_semver() {
 }
 
 # 按 SemVer 优先级比较两个三段式版本号（可带 -beta 等预发布后缀）。
-# 数字主体相同的情况下，正式版高于预发布版；同为预发布时按后缀字典序比较。
+# 数字主体相同的情况下，正式版高于预发布版；同为预发布时按点号逐段比较。
 # 参数：$1 表示左版本，$2 表示右版本。
 # 输出：左大于右输出 1，相等输出 0，小于输出 -1。
 # 返回：任一版本不合法时返回非 0，避免把不可比较的值当作可升级。
@@ -2619,15 +2665,28 @@ compare_semver() {
         printf '%s' '-1'
         return 0
     fi
-    # 同为预发布版：按后缀字典序比较（-beta < -beta.1）。
-    if [[ "$left_pre" > "$right_pre" ]]; then
-        printf '1'
+    # 同为预发布版：按点号逐段比较。两段都是数字按数值比（beta.2 < beta.10），
+    # 数字段低于字母段，其余按字典序；前面都相同时段数少的更低（-beta < -beta.1）。
+    local -a left_ids right_ids
+    local l r
+    IFS='.' read -r -a left_ids <<<"${left_pre#-}"
+    IFS='.' read -r -a right_ids <<<"${right_pre#-}"
+    for ((index = 0; index < ${#left_ids[@]} || index < ${#right_ids[@]}; index++)); do
+        if (( index >= ${#left_ids[@]} )); then printf '%s' '-1'; return 0; fi
+        if (( index >= ${#right_ids[@]} )); then printf '1'; return 0; fi
+        l="${left_ids[index]}"
+        r="${right_ids[index]}"
+        [[ "$l" == "$r" ]] && continue
+        if [[ "$l" =~ ^[0-9]+$ && "$r" =~ ^[0-9]+$ ]]; then
+            if (( 10#$l > 10#$r )); then printf '1'; return 0; fi
+            if (( 10#$l < 10#$r )); then printf '%s' '-1'; return 0; fi
+            continue
+        fi
+        if [[ "$l" =~ ^[0-9]+$ ]]; then printf '%s' '-1'; return 0; fi
+        if [[ "$r" =~ ^[0-9]+$ ]]; then printf '1'; return 0; fi
+        if [[ "$l" > "$r" ]]; then printf '1'; else printf '%s' '-1'; fi
         return 0
-    fi
-    if [[ "$left_pre" < "$right_pre" ]]; then
-        printf '%s' '-1'
-        return 0
-    fi
+    done
     printf '0'
 }
 
@@ -2909,7 +2968,7 @@ menu() {
             10) config_menu             || true ;;
             12) update_shell            || true ;;
             0|q|Q|exit) exit 0 ;;
-            *)  log_warn "无效选项，请重新选择"; continue ;;
+            *)  log_warn "无效选项，请重新选择" ;;
         esac
         pause_menu
     done
