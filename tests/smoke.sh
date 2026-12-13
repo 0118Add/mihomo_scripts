@@ -352,6 +352,42 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
+# ---------- 11/11 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/11 修复回归（2.6.12 的 A/B 修复）'
+
+# 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
+fn_names() { grep -oE '^[a-z_0-9]+\(\) \{$' "$1" | sed 's/() {$//' | sort -u; }
+sync_bad=0
+for fn in $(comm -12 <(fn_names "${ROOT_DIR}/install.sh") <(fn_names "${ROOT_DIR}/mihomo.sh")); do
+    case "$fn" in main|setup_colors|detect_network_info|backup_config|is_interactive) continue ;; esac
+    if [[ "$(fn_body "${ROOT_DIR}/install.sh" "$fn")" != "$(fn_body "${ROOT_DIR}/mihomo.sh" "$fn")" ]]; then
+        bad "共用函数 ${fn} 两份不一致"
+        sync_bad=1
+    fi
+done
+(( sync_bad == 0 )) && ok '共用函数两份一致（白名单外）'
+
+# A7：段头正则必须允许行尾注释，旧写法不许回来。
+if grep -qF 'proxy-providers:[[:space:]]*$' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh"; then
+    bad '段头正则退回旧写法（不认行尾注释）'
+else
+    ok '段头正则允许行尾注释'
+fi
+
+# A6：BusyBox wget 不认 --max-redirect。
+if grep -h -vE '^[[:space:]]*#' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh" | grep -c -- '--max-redirect' | grep -qv '^0$'; then
+    bad 'http_redirect 又用了 --max-redirect（BusyBox wget 不认）'
+else
+    ok 'http_redirect 不用 --max-redirect'
+fi
+
+# A3：wait_active 必须连续多次 active 才算成功。
+if fn_body "${ROOT_DIR}/mihomo.sh" wait_active | grep -q 'ok >= need'; then
+    ok 'wait_active 连续多次 active 才算成功'
+else
+    bad 'wait_active 退回"看到一次 active 就算成功"'
+fi
+
 # ---------- 汇总 ----------
 printf '\n'
 if (( FAILED == 0 )); then

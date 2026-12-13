@@ -5,7 +5,7 @@
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.12
+# ver    : 2.6.13
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.12"
+readonly SCRIPT_VERSION="2.6.13"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -53,7 +53,10 @@ readonly VERSION_FILE="${ROOT_DIR}/version.txt"
 readonly SHELL_FILE="/usr/bin/mihomo"
 readonly SERVICE_SYSTEMD="/etc/systemd/system/mihomo.service"
 readonly SERVICE_OPENRC="/etc/init.d/mihomo"
-readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
+readonly SYSCTL_FILE="/etc/sysctl.d/99-mihomo-forward.conf"
+# 旧版的通用名文件，卸载时由 mihomo.sh 清理其中的转发设置；安装器只写上面的独占文件
+# shellcheck disable=SC2034
+readonly SYSCTL_FILE_LEGACY="/etc/sysctl.d/99-ip-forward.conf"
 
 # 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
 readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
@@ -223,6 +226,28 @@ print_script_header() {
 }
 
 # 检查指定命令是否可用。
+# 防止两个窗口同时操作互相覆盖：整个脚本只允许一个实例在改系统。
+# 菜单重装会调用子安装器，子进程带 MH_LOCK_HELD=1 继承父进程的锁，不重复抢。
+# flock 不可用时（精简系统）退化为 mkdir 原子锁；锁目录在 /run，重启自动清。
+acquire_lock() {
+    [[ "${MH_LOCK_HELD:-}" == "1" ]] && return 0
+    local lock_file="/run/lock/mihomo-scripts.lock" lock_dir="/run/lock/mihomo-scripts.lock.d"
+    mkdir -p /run/lock 2>/dev/null || true
+    # 先在子 shell 里试开锁文件：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来
+    if command -v flock >/dev/null 2>&1 && (exec 9>"$lock_file") 2>/dev/null; then
+        exec 9>"$lock_file"
+        if ! flock -n 9; then
+            die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+        fi
+    else
+        if ! mkdir "$lock_dir" 2>/dev/null; then
+            die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        fi
+        trap 'rmdir /run/lock/mihomo-scripts.lock.d 2>/dev/null' EXIT
+    fi
+    export MH_LOCK_HELD=1
+}
+
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 # 是否处于交互终端：curl | bash 等管道场景下为假，
@@ -1788,14 +1813,19 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
     new="$reuse"
     if [[ -z "$new" ]]; then
         new=$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 24 || true)
-        [[ -n "$new" ]] || new="mihomo$(date +%s)$$"
+        # 不设可猜的兜底（时间+进程号）：随机源不可用就失败，让调用方中止
+        if (( ${#new} < 16 )); then
+            log_error "随机密钥生成失败（/dev/urandom 不可用），已中止"
+            return 1
+        fi
     fi
 
     # 必须整体读入后再决定插入位置：secret 可能出现在 external-controller 之前，
     # 单趟流式处理会先命中 controller 分支而漏掉占位空值，导致出现重复 secret 键。
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    awk -v s="$new" -v q="$q" '
+    MH_SECRET="$new" awk -v q="$q" '
+        BEGIN { s = ENVIRON["MH_SECRET"] }
         { lines[NR] = $0 }
         END {
             s_idx = 0; s_empty = 0; c_idx = 0
@@ -1831,9 +1861,9 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
             for (i = 1; i <= NR; i++) print lines[i]
             print "secret: \"" s "\""
         }
-    ' "$f" >"$tmp"
+    ' "$f" >"$tmp" || { log_error "写入面板密钥失败"; return 1; }
 
-    mv -f -- "$tmp" "$f"
+    mv -f -- "$tmp" "$f" || { log_error "写入面板密钥失败"; return 1; }
     controller_secret="$new"
     printf '%s' "$new"
 }
@@ -1955,7 +1985,7 @@ config_mihomo() {
     # 面板密钥必须在校验前注入，避免把非法配置写进正式文件；
     # 未启用时不得调用注入函数，否则它会把空 secret 占位填上值
     if (( secret_enabled )); then
-        ensure_controller_secret "$merged" "$old_secret" >/dev/null
+        ensure_controller_secret "$merged" "$old_secret" >/dev/null || return 1
     else
         controller_secret=""
     fi
@@ -2015,7 +2045,7 @@ install_default_config_only() {
 
     # 未启用密钥时不得调用注入函数，否则它会把空 secret 占位填上值
     if (( secret_enabled )); then
-        ensure_controller_secret "$base" "$old_secret" >/dev/null
+        ensure_controller_secret "$base" "$old_secret" >/dev/null || return 1
     else
         controller_secret=""
     fi
@@ -2152,8 +2182,9 @@ install_mihomo() {
             *)
                 log_warn "已跳过订阅配置，仅安装默认配置"
                 if ! install_default_config_only; then
-                    log_warn "默认配置安装失败，服务可能无法启动"
-                    log_info "请手动准备配置放到 ${CONFIG_FILE}，再执行 mihomo 菜单 6 重启服务"
+                    log_error "默认配置安装失败，安装未完成（安装器已保留，可修复后重试）"
+                    log_info "也可以手动准备配置放到 ${CONFIG_FILE}，再执行 mihomo 菜单 6 重启服务"
+                    return 1
                 fi
                 ;;
         esac
@@ -2309,6 +2340,7 @@ main() {
     # 颜色必须在任何日志、菜单和分隔线输出之前完成初始化。
     setup_colors
     parse_args "$@"
+    acquire_lock
     resolve_self_path     # 必须在任何 cd 之前解析 $0，供安装成功后自删除使用
     print_script_header
 

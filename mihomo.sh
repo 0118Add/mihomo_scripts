@@ -5,7 +5,7 @@
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.12
+# ver    : 2.6.13
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.12"
+readonly SCRIPT_VERSION="2.6.13"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -54,7 +54,8 @@ readonly VERSION_FILE="${ROOT_DIR}/version.txt"
 readonly SHELL_FILE="/usr/bin/mihomo"
 readonly SERVICE_SYSTEMD="/etc/systemd/system/mihomo.service"
 readonly SERVICE_OPENRC="/etc/init.d/mihomo"
-readonly SYSCTL_FILE="/etc/sysctl.d/99-ip-forward.conf"
+readonly SYSCTL_FILE="/etc/sysctl.d/99-mihomo-forward.conf"
+readonly SYSCTL_FILE_LEGACY="/etc/sysctl.d/99-ip-forward.conf"
 # 本脚本不写日志文件：屏幕输出与内核日志就是全部诊断依据。
 # systemd 由 journald 收集内核日志；OpenRC 由 mihomo.openrc 的 output_logger / error_logger
 # 转发到 syslog（logging 服务），供 logread 或日志文件查看。
@@ -208,6 +209,28 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # 检查指定命令是否可用。
+# 防止两个窗口同时操作互相覆盖：整个脚本只允许一个实例在改系统。
+# 菜单重装会调用子安装器，子进程带 MH_LOCK_HELD=1 继承父进程的锁，不重复抢。
+# flock 不可用时（精简系统）退化为 mkdir 原子锁；锁目录在 /run，重启自动清。
+acquire_lock() {
+    [[ "${MH_LOCK_HELD:-}" == "1" ]] && return 0
+    local lock_file="/run/lock/mihomo-scripts.lock" lock_dir="/run/lock/mihomo-scripts.lock.d"
+    mkdir -p /run/lock 2>/dev/null || true
+    # 先在子 shell 里试开锁文件：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来
+    if command -v flock >/dev/null 2>&1 && (exec 9>"$lock_file") 2>/dev/null; then
+        exec 9>"$lock_file"
+        if ! flock -n 9; then
+            die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+        fi
+    else
+        if ! mkdir "$lock_dir" 2>/dev/null; then
+            die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        fi
+        trap 'rmdir /run/lock/mihomo-scripts.lock.d 2>/dev/null' EXIT
+    fi
+    export MH_LOCK_HELD=1
+}
+
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 # 是否处于交互终端：curl | bash 等管道场景下为假，
@@ -1186,8 +1209,8 @@ strip_controller_secret() { # $1=配置文件
     [[ -f "$f" ]] || return 1
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    awk '!/^secret:/' "$f" >"$tmp"
-    mv -f -- "$tmp" "$f"
+    awk '!/^secret:/' "$f" >"$tmp" || return 1
+    mv -f -- "$tmp" "$f" || return 1
     controller_secret=""
 }
 
@@ -1232,14 +1255,19 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
     new="$reuse"
     if [[ -z "$new" ]]; then
         new=$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 24 || true)
-        [[ -n "$new" ]] || new="mihomo$(date +%s)$$"
+        # 不设可猜的兜底（时间+进程号）：随机源不可用就失败，让调用方中止
+        if (( ${#new} < 16 )); then
+            log_error "随机密钥生成失败（/dev/urandom 不可用），已中止"
+            return 1
+        fi
     fi
 
     # 必须整体读入后再决定插入位置：secret 可能出现在 external-controller 之前，
     # 单趟流式处理会先命中 controller 分支而漏掉占位空值，导致出现重复 secret 键。
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    awk -v s="$new" -v q="$q" '
+    MH_SECRET="$new" awk -v q="$q" '
+        BEGIN { s = ENVIRON["MH_SECRET"] }
         { lines[NR] = $0 }
         END {
             s_idx = 0; s_empty = 0; c_idx = 0
@@ -1275,9 +1303,9 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
             for (i = 1; i <= NR; i++) print lines[i]
             print "secret: \"" s "\""
         }
-    ' "$f" >"$tmp"
+    ' "$f" >"$tmp" || { log_error "写入面板密钥失败"; return 1; }
 
-    mv -f -- "$tmp" "$f"
+    mv -f -- "$tmp" "$f" || { log_error "写入面板密钥失败"; return 1; }
     controller_secret="$new"
     printf '%s' "$new"
 }
@@ -1942,7 +1970,7 @@ delete_provider() {
         return 1
     fi
 
-    commit_config "$tmp2" "$bak" "删除订阅 $(printf '%02d' "$provider_num")"
+    commit_config "$tmp2" "$bak" "删除订阅 $(printf '%02d' "$provider_num")" || return 1
     log_success "当前剩余 $(count_providers) 个订阅"
 }
 
@@ -2001,7 +2029,7 @@ reset_config() {
     # 面板密钥必须在校验前注入，避免把非法配置写进正式文件；
     # 未启用时不得调用注入函数，否则它会把空 secret 占位填上值
     if (( secret_enabled )); then
-        ensure_controller_secret "$merged" >/dev/null
+        ensure_controller_secret "$merged" >/dev/null || return 1
     else
         controller_secret=""
     fi
@@ -2029,22 +2057,26 @@ reset_config() {
 # 非交互执行：启用 / 禁用 / 重新生成，全部走 commit_config 以复用校验与失败回滚。
 secret_set() { # $1=on|off|reset
     check_installation || return 1
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        log_error "配置文件不存在：${CONFIG_FILE}，请先重新安装或恢复配置"
+        return 1
+    fi
     local action="$1" tmp bak
     tmp=$(mktemp "${ROOT_DIR}/.config.XXXXXX")
     tmp_files+=("$tmp")
-    cp -f -- "$CONFIG_FILE" "$tmp"
+    cp -f -- "$CONFIG_FILE" "$tmp" || { log_error "读取现有配置失败，已中止"; return 1; }
 
     case "$action" in
         on|reset)
-            strip_controller_secret "$tmp"
-            ensure_controller_secret "$tmp" >/dev/null
+            strip_controller_secret "$tmp" || return 1
+            ensure_controller_secret "$tmp" >/dev/null || return 1
             bak=$(backup_config) || return 1
             commit_config "$tmp" "$bak" "面板密钥" || return 1
             # 密钥只上屏：kv 是纯 printf，不写文件也不经日志输出
             kv "面板密钥" "${COLOR_GREEN}${controller_secret}${COLOR_RESET}"
             ;;
         off)
-            strip_controller_secret "$tmp"
+            strip_controller_secret "$tmp" || return 1
             bak=$(backup_config) || return 1
             commit_config "$tmp" "$bak" "禁用面板密钥" || return 1
             warn_secret_disabled
@@ -2060,15 +2092,7 @@ secret_set() { # $1=on|off|reset
 manage_secret() {
     check_installation || return 1
     local cur choice=""
-    cur=$(awk '
-        /^secret:[[:space:]]*/ {
-            v = $0
-            sub(/^secret:[[:space:]]*/, "", v)
-            gsub(/[[:space:]"]/, "", v)
-            print v
-            exit
-        }
-    ' "$CONFIG_FILE" 2>/dev/null || true)
+    cur=$(read_controller_secret "$CONFIG_FILE")
 
     printf '\n'
     hreq
@@ -2094,58 +2118,11 @@ manage_secret() {
 }
 
 # 安装/更新管理面板：与安装流程共用 install_webui，重装即更新（幂等）
-panel_install() {
-    check_installation || return 1
-    if ! command_exists unzip; then
-        log_error "缺少 unzip，无法解压面板（Debian/Ubuntu: apt install unzip；Alpine: apk add unzip）"
-        return 1
-    fi
-    install_webui
-}
 
 # 面板交互菜单：状态与地址一览，可触发安装/更新。
-panel_menu() {
-    check_installation || return 1
-    local choice=""
-    printf '\n'
-    hreq
-    kv "面板地址" "${COLOR_GREEN}$(panel_url)${COLOR_RESET}"
-    if [[ -d "${ROOT_DIR}/ui" ]]; then
-        kv "面板状态" "${COLOR_GREEN}已安装${COLOR_RESET}"
-    else
-        kv "面板状态" "${COLOR_YELLOW}未安装${COLOR_RESET}"
-    fi
-    hr
-    printf '%s\n' "${COLOR_GREEN}1${COLOR_RESET}. 安装/更新面板"
-    printf '%s\n' "${COLOR_GREEN}2${COLOR_RESET}. 显示访问地址"
-    printf '%s\n' "${COLOR_GREEN}0${COLOR_RESET}. 返回"
-    hr
-
-    read_input choice "${COLOR_CYAN}请输入选项 (0/1/2): ${COLOR_RESET}"
-    case "$choice" in
-        1) panel_install ;;
-        2) panel_addresses ;;
-        0) return 0 ;;
-        *) log_warn "无效选项"; return 1 ;;
-    esac
-}
 
 # 面板访问地址三行展示：本机 / 内网 / 公网提示。
 # （借鉴 nelvko/clashctl 的 clashui：公网能否访问取决于放线与鉴权，脚本只提示不代决）
-panel_addresses() {
-    detect_network_info
-    local lan rest port
-    lan=$(panel_url)
-    rest="${lan#*://}"
-    rest="${rest%%/*}"
-    port="${rest##*:}"
-    printf '\n'
-    hreq
-    kv "本机访问" "${COLOR_GREEN}http://127.0.0.1:${port}/ui${COLOR_RESET}"
-    kv "内网访问" "${COLOR_GREEN}${lan}${COLOR_RESET}"
-    printf '%s\n' "${COLOR_YELLOW}公网访问需放行 ${port} 端口并确认面板已启用鉴权${COLOR_RESET}"
-    hreq
-}
 
 # 下载并安装管理面板（zashboard），失败只告警不影响内核。
 install_webui() {
@@ -2458,6 +2435,7 @@ update_mihomo() {
         return 1
     fi
     current=$(cat "$VERSION_FILE" 2>/dev/null || true)
+    current="${current//[[:space:]]/}"
     if [[ -z "$current" ]]; then
         log_error "版本记录为空，请重新安装"
         return 1
@@ -2478,8 +2456,18 @@ update_mihomo() {
         return 0
     fi
 
-    log_info "检测到新版本：${latest}（当前 ${current}）"
-    if ! confirm "是否升级到最新版本？(y/N):" "n"; then
+    # 正式版按版本号判断方向：远端更旧（缓存/镜像延迟）时阻止降级。
+    # alpha 是提交哈希、无法排序，只能提示"版本不同"。
+    if [[ "$channel" == "stable" ]] && is_semver "$current" && is_semver "$latest"; then
+        if [[ "$(compare_semver "$latest" "$current")" != "1" ]]; then
+            log_warn "远端版本 ${latest} 不比当前 ${current} 新，已阻止降级"
+            return 0
+        fi
+        log_info "检测到新版本：${latest}（当前 ${current}）"
+    else
+        log_info "检测到不同版本：${latest}（当前 ${current}）"
+    fi
+    if ! confirm "是否升级到该版本？(y/N):" "n"; then
         log_warn "已取消升级"
         return 0
     fi
@@ -2549,6 +2537,12 @@ uninstall_mihomo() {
 
     local failures=0
     if [[ "$init_sys" == "unknown" ]]; then
+        # 识别不到 init 时停不了服务；若还有手动跑着的进程，先中止，避免删了文件进程还在转发
+        if pgrep -f "^${BIN_FILE}( |$)" >/dev/null 2>&1; then
+            log_error "检测到 mihomo 进程仍在运行，且无法识别 init 系统来停止它"
+            log_info "请先手动停止该进程，再重新卸载"
+            return 1
+        fi
         log_warn "未识别 init 系统，跳过服务停止与自启处理"
     else
         log_info "正在停止服务..."
@@ -2570,15 +2564,16 @@ uninstall_mihomo() {
     rm -f -- "$LEGACY_LOG_FILE" "$LEGACY_INSTALL_LOG" || true
     rm -f -- "$SERVICE_SYSTEMD" || failures=$((failures + 1))
     rm -f -- "$SERVICE_OPENRC" || failures=$((failures + 1))
-    # 保留订阅配置：落在 ROOT_DIR 同级，不随 rm -rf 丢失；失败只警告，不阻断卸载
+    # 保留订阅配置：落在 ROOT_DIR 同级，不随 rm -rf 丢失。
+    # 用户明确选了保留，复制或设权限失败就中止卸载，绝不带着"已保留"的错觉删原配置。
     if [[ "$keep_config" == "y" ]]; then
         keep_path="$(dirname "$ROOT_DIR")/mihomo-config.yaml.bak"
-        if cp -f -- "$CONFIG_FILE" "$keep_path" 2>/dev/null; then
-            chmod 600 "$keep_path" 2>/dev/null || true
-            log_info "订阅配置已保留：${keep_path}（含面板密钥，注意保密）"
-        else
-            log_warn "订阅配置保留失败，仍将删除 ${ROOT_DIR}"
+        if ! cp -f -- "$CONFIG_FILE" "$keep_path" 2>/dev/null || ! chmod 600 "$keep_path" 2>/dev/null; then
+            log_error "订阅配置保留失败，已中止卸载（原配置未动）"
+            log_info "请检查磁盘空间与 ${keep_path} 是否可写，处理后再卸载"
+            return 1
         fi
+        log_info "订阅配置已保留：${keep_path}（含面板密钥，注意保密）"
     fi
     # 防误删护栏：只删除至少两层的绝对路径。ROOT_DIR 目前是常量 /root/mihomo，
     # 若将来改为可配置，这道判断能挡住 /、/root、/usr 这类顶层目录
@@ -2595,6 +2590,21 @@ uninstall_mihomo() {
     if [[ -f "$SYSCTL_FILE" ]]; then
         rm -f -- "$SYSCTL_FILE" || failures=$((failures + 1))
         log_warn "已移除 ${SYSCTL_FILE}（如需保留 IP 转发请自行恢复）"
+    fi
+    # 旧版写的是通用名 99-ip-forward.conf，可能混有用户自己的设置：只删本脚本写入的两行，
+    # 文件空了才删文件；还有其他内容就保留并提醒。
+    if [[ -f "$SYSCTL_FILE_LEGACY" ]]; then
+        local legacy_tmp
+        legacy_tmp=$(mktemp) && tmp_files+=("$legacy_tmp")
+        if [[ -n "${legacy_tmp:-}" ]] && grep -Ev '^[[:space:]]*net\.(ipv4\.ip_forward|ipv6\.conf\.all\.forwarding)[[:space:]]*=[[:space:]]*1[[:space:]]*$' "$SYSCTL_FILE_LEGACY" >"$legacy_tmp" 2>/dev/null; then
+            if [[ -s "$legacy_tmp" ]]; then
+                cat "$legacy_tmp" >"$SYSCTL_FILE_LEGACY" 2>/dev/null || failures=$((failures + 1))
+                log_warn "已从 ${SYSCTL_FILE_LEGACY} 移除本脚本写入的转发设置，文件内其他内容已保留"
+            else
+                rm -f -- "$SYSCTL_FILE_LEGACY" || failures=$((failures + 1))
+                log_warn "已移除 ${SYSCTL_FILE_LEGACY}（如需保留 IP 转发请自行恢复）"
+            fi
+        fi
     fi
     if [[ "$init_sys" == "systemd" ]]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
@@ -2986,6 +2996,7 @@ main() {
     fi
 
     detect_distro
+    acquire_lock
 
     menu
 }

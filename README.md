@@ -168,7 +168,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 | 询问 | 说明 |
 |---|---|
-| 内核通道 | 未给 `--channel` 时询问，默认 `stable`；`alpha` 为抢先版内核，与脚本来源无关 |
+| 内核通道 | 未给 `--channel` 时询问；全新安装默认 `stable`，覆盖安装默认沿用当前通道；`alpha` 为抢先版内核，与脚本来源无关 |
 | 面板密钥 | 默认启用：首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥；关闭后面板无鉴权，只适合完全隔离的内网 |
 | 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上；非交互安装无法输入订阅，一律按 `n` 处理 |
 
@@ -377,7 +377,7 @@ bash install.sh --channel stable   # 正式版内核（默认）
 bash install.sh --channel alpha    # 测试版内核
 ```
 
-未指定 `--channel` 时，交互安装会询问，非交互安装直接取 `stable`。全新安装与覆盖安装规则一致。
+未指定 `--channel` 时，交互安装会询问，非交互安装取默认值。默认值：全新安装为 `stable`；覆盖安装沿用当前已装内核的通道（当前是 alpha 就继续 alpha），不会悄悄换回正式版。
 
 ### 更新与切换
 
