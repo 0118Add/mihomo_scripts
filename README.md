@@ -3,6 +3,10 @@
 [![CI](https://github.com/Abcd789JK/mihomo_scripts/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Abcd789JK/mihomo_scripts/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Abcd789JK/mihomo_scripts?label=release)](https://github.com/Abcd789JK/mihomo_scripts/releases/latest)
 [![License](https://img.shields.io/github/license/Abcd789JK/mihomo_scripts)](./LICENSE)
+[![Stars](https://img.shields.io/github/stars/Abcd789JK/mihomo_scripts)](https://github.com/Abcd789JK/mihomo_scripts/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/Abcd789JK/mihomo_scripts)](https://github.com/Abcd789JK/mihomo_scripts/commits/main)
+[![Downloads](https://img.shields.io/github/downloads/Abcd789JK/mihomo_scripts/total)](https://github.com/Abcd789JK/mihomo_scripts/releases)
+[![Language](https://img.shields.io/github/languages/top/Abcd789JK/mihomo_scripts)](https://github.com/Abcd789JK/mihomo_scripts)
 
 ---
 
