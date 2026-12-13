@@ -727,6 +727,26 @@ fi
 if (( arch_bad == 0 )); then ok 'detect_arch 架构映射与资产候选'; else bad 'detect_arch 架构映射异常'; fi
 rm -rf -- "$tmp13"
 
+# C3/C4/C5 防御（2.6.16）：accept_ra、network-online、规则文件走代理下载。
+if grep -qF 'net.ipv6.conf.all.accept_ra=2' "${ROOT_DIR}/install.sh" \
+    && grep -qF 'net.ipv6.conf.default.accept_ra=2' "${ROOT_DIR}/install.sh"; then
+    ok 'IPv6 转发同时设置 accept_ra=2'
+else
+    bad 'check_ip_forward 缺 accept_ra=2（SLAAC 机器重启丢 IPv6 地址）'
+fi
+if grep -qF 'Wants=network-online.target' "${ROOT_DIR}/mihomo.service" \
+    && grep -qE '^After=.*network-online\.target' "${ROOT_DIR}/mihomo.service"; then
+    ok 'systemd 服务等待 network-online'
+else
+    bad 'mihomo.service 未等待 network-online.target'
+fi
+if grep -qE '^\s*ip: &ip \{.*proxy: 默认\}' "${ROOT_DIR}/config.yaml" \
+    && grep -qE '^\s*domain: &domain \{.*proxy: 默认\}' "${ROOT_DIR}/config.yaml"; then
+    ok 'rule-providers 经默认组下载'
+else
+    bad 'config.yaml 规则锚点缺 proxy: 默认'
+fi
+
 # ---------- 汇总 ----------
 printf '\n'
 if (( FAILED == 0 )); then

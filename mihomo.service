@@ -1,6 +1,7 @@
 [Unit]
 Description=mihomo Daemon, Another Clash Kernel.
-After=network.target NetworkManager.service systemd-networkd.service iwd.service
+Wants=network-online.target
+After=network-online.target network.target NetworkManager.service systemd-networkd.service iwd.service
 
 [Service]
 Type=simple

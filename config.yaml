@@ -200,8 +200,10 @@ rules:
   - MATCH,其他
 
 rule-anchor:
-  ip: &ip {type: http, interval: 86400, behavior: ipcidr, format: mrs}
-  domain: &domain {type: http, interval: 86400, behavior: domain, format: mrs}
+  # proxy 指定走「默认」组下载规则文件：国内直连 GitHub 失败时可借节点下载；
+  # 未添加订阅或默认组选直连时与直连无异。
+  ip: &ip {type: http, interval: 86400, behavior: ipcidr, format: mrs, proxy: 默认}
+  domain: &domain {type: http, interval: 86400, behavior: domain, format: mrs, proxy: 默认}
 rule-providers:
   cn_domain:
     <<: *domain

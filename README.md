@@ -114,7 +114,7 @@ Alpine 等 OpenRC 系统靠 syslog 保存内核日志，需要 syslog 服务在�
 - 没有 `/dev/net/tun`：TUN 不可用，透明代理失效，但 `7890` 端口代理仍可正常使用；
 - 没有 nftables：服务会因 `auto-redirect` 启动失败，装好 `nftables` 或把该项改为 `false` 即可。
 
-IP 转发由安装器写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`（`net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`），无需手工开启。
+IP 转发由安装器写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`（`net.ipv4.ip_forward`、`net.ipv6.conf.all.forwarding`，并设 `accept_ra=2` 避免靠 SLAAC 自动拿 IPv6 地址的机器重启后丢地址），无需手工开启。
 
 ### PVE / LXC 容器
 
@@ -319,7 +319,7 @@ logread | grep -i mihomo | tail -n 50     # OpenRC：最近 50 行
 | `tun.enable` | `true` | TUN 透明代理，`stack: mixed` |
 | `tun.auto-route` / `auto-redirect` | `true` | 自动接管路由 / 自动写入 nftables 重定向规则 |
 | `dns.enhanced-mode` | `fake-ip` | fake-ip 模式，`ipv6: false` |
-| `rule-providers` | mrs | 规则集取自 meta-rules-dat，按域名与 IP 分流 |
+| `rule-providers` | mrs | 规则集取自 meta-rules-dat，按域名与 IP 分流；经「默认」组下载，国内直连 GitHub 失败时可借节点获取 |
 
 脚本默认只启用 TUN，不提供 TProxy 模式切换；确实需要 TProxy 时请自行编写 nftables 规则并修改配置，这部分不在本项目支持范围内。
 
@@ -396,7 +396,7 @@ bash install.sh --channel alpha    # 测试版内核
 
 ### IP 转发
 
-安装器会写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`；卸载时该文件一并删除。如需保留，请在卸载后自行恢复。旧版本写过的通用名文件 `/etc/sysctl.d/99-ip-forward.conf` 卸载时只删除脚本写入的那两行，文件里其他内容保留，删空才删文件。
+安装器会写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding` 并设 `accept_ra=2`；卸载时该文件一并删除。如需保留，请在卸载后自行恢复。旧版本写过的通用名文件 `/etc/sysctl.d/99-ip-forward.conf` 卸载时只删除脚本写入的那两行，文件里其他内容保留，删空才删文件。
 
 ### 系统准备（可选）
 

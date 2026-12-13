@@ -5,7 +5,7 @@
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.15
+# ver    : 2.6.16
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.15"
+readonly SCRIPT_VERSION="2.6.16"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -938,6 +938,8 @@ sysctl_get() {
 }
 
 # 开启 IPv4/IPv6 转发，并写入 sysctl 持久化文件。
+# accept_ra=2：开启转发后内核默认不再接受路由器通告，靠 SLAAC 自动拿
+# IPv6 地址的机器重启后会丢地址；设 2 表示转发与接受通告两不误。
 check_ip_forward() {
     local pair key val pat persist_ok=true sysctl_dir
 
@@ -951,7 +953,8 @@ check_ip_forward() {
 
     # 运行时值与持久化解耦：运行时已开启（如 Docker 宿主）只跳过 sysctl -w，
     # 持久化文件仍要写，否则卸载 docker 或重启后转发丢失
-    for pair in "net.ipv4.ip_forward=1" "net.ipv6.conf.all.forwarding=1"; do
+    for pair in "net.ipv4.ip_forward=1" "net.ipv6.conf.all.forwarding=1" \
+        "net.ipv6.conf.all.accept_ra=2" "net.ipv6.conf.default.accept_ra=2"; do
         key="${pair%%=*}"
         val="${pair##*=}"
         if [[ "$(sysctl_get "$key")" == "$val" ]]; then
