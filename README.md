@@ -6,9 +6,9 @@
 
 ---
 
-面向 Linux 服务器、软路由与容器环境的 mihomo（Clash.Meta）内核一键安装与交互式管理脚本。安装器自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务，并生成一份开箱可用的配置：默认启用 TUN 透明代理、fake-ip DNS 与 mrs 规则集分流，自带 zashboard 面板，装完只差填入机场订阅。
+在 Linux 服务器、软路由或容器里安装 mihomo（Clash.Meta）内核，并用交互菜单管理。默认配置启用 TUN 透明代理、fake-ip DNS 和 mrs 规则集分流，自带 zashboard 面板。装完填入机场订阅就能用。
 
-脚本与配套文件固定从 GitHub `main` 分支获取，没有脚本通道切换；mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本来源互不影响。每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
+脚本与配套文件固定从 GitHub `main` 分支获取，没有脚本通道切换。mihomo 内核另有独立的 `stable` / `alpha` 通道，与脚本来源互不影响。每次改了什么见 [CHANGELOG.md](./CHANGELOG.md)。
 
 以 root 执行：
 
@@ -24,11 +24,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 
 | 能力 | 说明 |
 |---|---|
-| 一键安装 | 自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务、生成订阅配置与 zashboard 面板 |
-| 开箱可用 | 默认 TUN + fake-ip DNS + mrs 规则集分流，国内域名与节点域名分别解析，装完只差一条机场订阅 |
-| 交互式管理 | `mihomo` 命令进入菜单，覆盖重装、内核更新、卸载、启停、开机自启、内核通道切换、配置管理、脚本更新 |
+| 一键安装 | 识别发行版与架构，补齐依赖，下载内核，写入 systemd / OpenRC 服务，生成配置和 zashboard 面板 |
+| 开箱可用 | 默认 TUN + fake-ip DNS + mrs 规则集分流。国内域名与节点域名分别解析 |
+| 交互式管理 | `mihomo` 命令进入菜单：重装、更新内核、卸载、启停服务、切换通道、配置管理等 |
 | 内核双通道 | mihomo 内核可选 `stable` 正式版与 `alpha` 测试版，与脚本发布来源无关 |
-| 国内可用 | 网络受限时自动改用镜像与备用地址，仍能取回脚本与内核 |
+| 国内可用 | 网络受限时改用镜像与备用地址取脚本和内核 |
 
 ---
 
@@ -79,7 +79,7 @@ mihomo_scripts/
 
 需要 **root 权限**，支持 x86_64 / i686 / aarch64 / armv7l / s390x。
 
-支持的发行版：Debian/Ubuntu 系（含 Mint、Kali、Armbian）、Fedora/RHEL/CentOS/Rocky/Alma/Amazon Linux、Arch/Manjaro/EndeavourOS、Alpine、openSUSE/SLES。其中 Debian/Ubuntu 验证最充分，建议优先选用；未识别的发行版会跳过依赖自动安装，工具齐全时仍可继续。
+支持的发行版：Debian/Ubuntu 系（含 Mint、Kali、Armbian）、Fedora/RHEL/CentOS/Rocky/Alma/Amazon Linux、Arch/Manjaro/EndeavourOS、Alpine、openSUSE/SLES。其中 Debian/Ubuntu 验证最充分，建议优先选用。未识别的发行版会跳过依赖安装，工具齐全时仍可继续。
 
 ### 运行前必须自备
 
@@ -88,8 +88,8 @@ mihomo_scripts/
 | 前提 | 说明 |
 |---|---|
 | root 权限 | 需要写入 `/usr/bin`、系统服务与 `sysctl` |
-| Bash | 脚本使用 `pipefail`、`[[ ]]` 与进程替换，`dash` / `sh` 无法运行；Alpine 默认只有 busybox sh |
-| `curl` 或 `wget` | 二者有其一即可，脚本不会自动安装 |
+| Bash | 脚本使用 `pipefail`、`[[ ]]` 与进程替换，`dash` / `sh` 无法运行。Alpine 默认只有 busybox sh |
+| `curl` 或 `wget` | 二者有其一即可，脚本不会代装 |
 
 Alpine 先补上 Bash 与下载器（该命令只适用于 Alpine 的 `apk`）：
 
@@ -109,9 +109,9 @@ Alpine 等 OpenRC 系统靠 syslog 保存内核日志，需要 syslog 服务在�
 
 ### TUN 与内核参数
 
-默认配置启用 TUN 透明代理（`stack: mixed`），需要内核提供 `/dev/net/tun`；同时 `tun.auto-redirect` 依赖 nftables。安装器会检查这两项并在缺失时给出警告：
+默认配置启用 TUN 透明代理（`stack: mixed`），需要内核提供 `/dev/net/tun`。`tun.auto-redirect` 还依赖 nftables。安装器会检查这两项并在缺失时给出警告：
 
-- 没有 `/dev/net/tun`：TUN 不可用，透明代理失效，但 `7890` 端口代理仍可正常使用；
+- 没有 `/dev/net/tun`：TUN 不可用，透明代理失效，但 `7890` 端口代理仍可正常使用。
 - 没有 nftables：服务会因 `auto-redirect` 启动失败，装好 `nftables` 或把该项改为 `false` 即可。
 
 IP 转发由安装器写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`（`net.ipv4.ip_forward`、`net.ipv6.conf.all.forwarding`，并设 `accept_ra=2` 避免靠 SLAAC 自动拿 IPv6 地址的机器重启后丢地址），无需手工开启。
@@ -126,7 +126,7 @@ IP 转发由安装器写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`�
 
 ## 四、安装方式与参数
 
-顶部那条管道命令适用于绝大多数场景，其余方式只是同一脚本的不同取法：脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。
+顶部那条管道命令适用于绝大多数场景。其余方式只是同一脚本的不同取法。脚本与配套文件固定取自 `main` 分支，不提供其他脚本通道，也不接受位置参数。
 
 <details>
 <summary>其他安装方式：先下载再执行 / 国内镜像</summary>
@@ -162,15 +162,15 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 安装过程
 
-安装器按固定顺序推进：检测系统环境 → 检测网络连通性 → 安装运行依赖 → 检查 IP 转发 → 检测系统架构 → 下载内核 → 安装系统服务 → 安装管理面板 → 安装管理脚本 → 写入配置。关键步骤失败会报错并停止；管理面板下载失败只告警，不影响内核运行。
+安装器按固定顺序推进：检测系统环境 → 检测网络连通性 → 安装运行依赖 → 检查 IP 转发 → 检测系统架构 → 下载内核 → 安装系统服务 → 安装管理面板 → 安装管理脚本 → 写入配置。关键步骤失败会报错并停止。管理面板下载失败只告警，不影响内核运行。
 
 交互安装过程中会询问三件事（管道 / 非交互安装取默认值，其中订阅一项默认 `n`，即只装默认配置）：
 
 | 询问 | 说明 |
 |---|---|
-| 内核通道 | 未给 `--channel` 时询问；全新安装默认 `stable`，覆盖安装默认沿用当前通道；`alpha` 为抢先版内核，与脚本来源无关 |
-| 面板密钥 | 默认启用：首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥；关闭后面板无鉴权，只适合完全隔离的内网 |
-| 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上；非交互安装无法输入订阅，一律按 `n` 处理 |
+| 内核通道 | 未给 `--channel` 时询问。全新安装默认 `stable`，覆盖安装默认沿用当前通道。`alpha` 为抢先版内核，与脚本来源无关 |
+| 面板密钥 | 默认启用。首次安装本地生成随机密钥并写入配置，覆盖安装沿用原密钥。关闭后面板无鉴权，只适合完全隔离的内网 |
+| 是否添加机场订阅 | 可以选 `n` 只装默认配置，之后用菜单 10 补上。非交互安装无法输入订阅，一律按 `n` 处理 |
 
 安装成功后会删除本次落地的 `install.sh`。以下情况会保留：管道执行（`bash <(curl ...)`，本来就没有落地文件）、在仓库源码目录内运行（同目录存在 `mihomo.sh`）、安装失败便于重试。
 
@@ -192,15 +192,15 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 交互模式下先问「继续将覆盖安装」与「是否保留现有订阅与配置」，确认后行为如下：
 
-- 选保留：现有 `config.yaml` 先备份为 `config.yaml.bak`，**只保留机场订阅段**（`proxy-providers`）与面板密钥，其余配置项恢复成默认配置；过程中仍会询问是否启用面板密钥，沿用原密钥，选禁用则移除密钥；
-- 选不保留：按全新安装处理，直接覆盖，不生成备份；
+- 选保留：现有 `config.yaml` 先备份为 `config.yaml.bak`，**只保留机场订阅段**（`proxy-providers`）与面板密钥，其余配置项恢复成默认配置。过程中仍会询问是否启用面板密钥，沿用原密钥，选禁用则移除密钥。
+- 选不保留：按全新安装处理，直接覆盖，不生成备份。
 - 自定义过的端口、DNS、规则、代理组不会保留，需要的话请另外保存一份 `config.yaml`。
 
 ### 卸载
 
-菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与转发参数文件 `/etc/sysctl.d/99-mihomo-forward.conf`，并清理旧版本残留的脚本日志文件。旧版本写过的 `/etc/sysctl.d/99-ip-forward.conf` 只删除脚本写入的那两行转发设置，文件里其他内容保留，删空才删文件。
+菜单 **3 卸载 mihomo** 会停止服务、取消自启，并删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）和转发参数文件 `/etc/sysctl.d/99-mihomo-forward.conf`。旧版本残留的脚本日志文件也会清理。旧版本写过的 `/etc/sysctl.d/99-ip-forward.conf` 只删除脚本写入的那两行转发设置，文件里其他内容保留，删空才删文件。
 
-卸载前会单独询问是否保留订阅配置，选保留则复制到 `/root/mihomo-config.yaml.bak`，重装后可以取回里面的订阅链接。`/usr/bin/mihomo` 不自动删除，卸载结束时会打印删除命令。
+卸载前会单独询问是否保留订阅配置，选保留则复制到 `/root/mihomo-config.yaml.bak`，重装后可以取回里面的订阅链接。`/usr/bin/mihomo` 不会随卸载删除，卸载结束时会打印删除命令。
 
 ### 脚本更新（菜单 12）
 
@@ -212,16 +212,16 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 2. 脚本先锁定 `main` 分支的具体提交，把候选脚本下载到临时目录，再做语法校验与版本比对。
 3. 出现「发现新版本：`x.y.z`（当前 `a.b.c`）」后询问 `是否更新管理脚本？(y/N)`，默认 `N`，输入 `y` 回车继续。
 4. 原脚本备份为 `/usr/bin/mihomo.bak`，替换后再次复核版本号，成功时提示 `管理脚本已更新：a.b.c -> x.y.z`。
-5. 3 秒后自动用新版本重新进入菜单，不用退出重开。
+5. 3 秒后用新版本重新进入菜单，不用退出重开。
 
 | 情况 | 脚本行为 |
 |---|---|
 | 已是最新版本 | 提示当前已是最新版本，不写入任何文件 |
 | 远端版本低于本地 | 拒绝降级并说明原因，避免镜像缓存或远端回退把脚本换成旧版 |
 | 下载失败、语法或版本校验不通过 | 中止更新，`/usr/bin/mihomo` 保持原样 |
-| 替换后复核失败 | 自动回滚到 `mihomo.bak`，并打印手动恢复命令 |
+| 替换后复核失败 | 回滚到 `mihomo.bak`，并打印手动恢复命令 |
 
-新版菜单运行异常时手动回滚：`cp -f /usr/bin/mihomo.bak /usr/bin/mihomo`。写入 `/usr/bin` 必须在 root 下运行；网络不通时先按「系统配置」换源或改用镜像，也可以直接重跑安装命令。
+新版菜单运行异常时手动回滚：`cp -f /usr/bin/mihomo.bak /usr/bin/mihomo`。写入 `/usr/bin` 必须在 root 下运行。网络不通时先按「系统配置」换源或改用镜像，也可以直接重跑安装命令。
 
 **几种更新方式的区别**
 
@@ -249,7 +249,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 12 | 更新脚本 |
 | 0 或 q | 退出脚本 |
 
-菜单 11 原为「查看日志」，已在 2.6.10 移除，其余编号保持不变；日志查看方式见下文「服务与日志」。
+菜单 11 原为「查看日志」，已在 2.6.10 移除，其余编号保持不变。日志查看方式见下文「服务与日志」。
 
 菜单 10 的二级选项：**1** 新增机场订阅、**2** 修改机场订阅、**3** 删除机场订阅、**4** 重置配置文件、**5** 面板密钥（启用 / 禁用 / 更换）。
 
@@ -263,10 +263,10 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 版本更新 | 内核版本、内核通道、脚本更新时间 |
 | 网络访问 | 本机IPv4、本机IPv6、面板地址 |
 
-- **内核版本**取自 `/root/mihomo/version.txt`；**内核通道**据此判定，显示「正式版（stable）」或「测试版（alpha）」，stable 绿色、alpha 黄色、未安装或未知灰色。
+- **内核版本**取自 `/root/mihomo/version.txt`。**内核通道**据此判定，显示「正式版（stable）」或「测试版（alpha）」，stable 绿色、alpha 黄色、未安装或未知灰色。
 - **脚本更新时间**取自 `/usr/bin/mihomo` 文件头的 `# date` 字段，表示这份管理脚本的更新时间，与内核版本、当前系统时间都无关。
 - 运行状态只有 systemd 明确报 `failed` 才显示红色「异常」，正常停止是灰色「已停止」。
-- 面板地址的 URL 用亮青色显示；未安装时显示灰色「未安装」。IPv4 / IPv6 取不到时显示灰色「无」。
+- 面板地址的 URL 用亮青色显示。未安装时显示灰色「未安装」。IPv4 / IPv6 取不到时显示灰色「无」。
 
 ### 管理面板
 
@@ -274,7 +274,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 服务与日志
 
-脚本启动时自适应 init 系统：检测到 `systemctl` 走 systemd，检测到 `rc-service` + `rc-update` 走 OpenRC，两者都没有则判定为不受支持。菜单 4–9 在两种 init 下都能用，只是底层命令不同：
+脚本启动时自适应 init 系统。检测到 `systemctl` 走 systemd，检测到 `rc-service` + `rc-update` 走 OpenRC，两者都没有则判定为不受支持。菜单 4–9 在两种 init 下都能用，只是底层命令不同：
 
 | 操作 | systemd（Debian / Ubuntu / Fedora / Arch 等） | OpenRC（Alpine） |
 |---|---|---|
@@ -296,9 +296,9 @@ logread -f | grep -i mihomo               # OpenRC：实时跟踪
 logread | grep -i mihomo | tail -n 50     # OpenRC：最近 50 行
 ```
 
-**OpenRC 的附加前提是 syslog 服务在运行**：Alpine 默认的 busybox syslogd 就够用，用 `rc-service syslog status` 确认；精简镜像里可能没启用，需要 `rc-update add syslog boot && rc-service syslog start`。syslog 没跑时 `logread` 读不到日志。
+**OpenRC 的附加前提是 syslog 服务在运行**：Alpine 默认的 busybox syslogd 就够用，用 `rc-service syslog status` 确认。精简镜像里可能没启用，需要 `rc-update add syslog boot && rc-service syslog start`。syslog 没跑时 `logread` 读不到日志。
 
-管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示统一按 init 系统给出——systemd 是 `journalctl -u mihomo -n 50`，OpenRC 是 `logread | grep -i mihomo`。
+管理脚本自身**不写日志文件**：操作结果与失败原因都直接打印在屏幕上，排障时看的是上面这些内核日志，脚本自己的输出不会混进去。启动失败的提示按 init 系统区分。systemd 是 `journalctl -u mihomo -n 50`，OpenRC 是 `logread | grep -i mihomo`。
 
 从旧版升级上来的 OpenRC 环境，`/etc/init.d/mihomo` 仍是旧文件（没有转发配置），需要重跑安装命令或菜单 1 覆盖安装才会产生日志。
 
@@ -319,9 +319,9 @@ logread | grep -i mihomo | tail -n 50     # OpenRC：最近 50 行
 | `tun.enable` | `true` | TUN 透明代理，`stack: mixed` |
 | `tun.auto-route` / `auto-redirect` | `true` | 自动接管路由 / 自动写入 nftables 重定向规则 |
 | `dns.enhanced-mode` | `fake-ip` | fake-ip 模式，`ipv6: false` |
-| `rule-providers` | mrs | 规则集取自 meta-rules-dat，按域名与 IP 分流；经「默认」组下载，国内直连 GitHub 失败时可借节点获取 |
+| `rule-providers` | mrs | 规则集取自 meta-rules-dat，按域名与 IP 分流。经「默认」组下载，国内直连 GitHub 失败时可借节点获取 |
 
-脚本默认只启用 TUN，不提供 TProxy 模式切换；确实需要 TProxy 时请自行编写 nftables 规则并修改配置，这部分不在本项目支持范围内。
+脚本默认只启用 TUN，不提供 TProxy 模式切换。确实需要 TProxy 时请自行编写 nftables 规则并修改配置，这部分不在本项目支持范围内。
 
 ### 机场订阅
 
@@ -338,11 +338,11 @@ proxy-providers:
       additional-prefix: "[机场1]"
 ```
 
-订阅不能全部删除，至少保留一个；订阅链接必须是 Clash / mihomo 兼容的 YAML，`base64` 之类的通用订阅不能直接使用。
+订阅不能全部删除，至少保留一个。订阅链接必须是 Clash / mihomo 兼容的 YAML，`base64` 之类的通用订阅不能直接使用。
 
 ### 修改与生效
 
-- 所有写操作（新增 / 修改 / 删除订阅、重置配置、更换密钥）都先备份为 `config.yaml.bak`，写入后校验并重启服务；校验或重启失败时自动回滚到该备份。
+- 所有写操作（新增 / 修改 / 删除订阅、重置配置、更换密钥）都先备份为 `config.yaml.bak`，写入后校验并重启服务。校验或重启失败时回滚到该备份。
 - **重置配置文件**（菜单 10 → 4）用仓库里的默认配置覆盖当前配置，订阅需要重新添加，面板密钥会重新生成，原配置保留在 `config.yaml.bak`。
 - 手改 `config.yaml` 后建议先校验再重启，避免把语法错误带进运行态：
 
@@ -377,14 +377,14 @@ bash install.sh --channel stable   # 正式版内核（默认）
 bash install.sh --channel alpha    # 测试版内核
 ```
 
-未指定 `--channel` 时，交互安装会询问，非交互安装取默认值。默认值：全新安装为 `stable`；覆盖安装沿用当前已装内核的通道（当前是 alpha 就继续 alpha），不会悄悄换回正式版。
+未指定 `--channel` 时，交互安装会询问，非交互安装取默认值。默认值是全新安装为 `stable`，覆盖安装沿用当前已装内核的通道（当前是 alpha 就继续 alpha），不会悄悄换回正式版。
 
 ### 更新与切换
 
 | 操作 | 入口 | 说明 |
 |---|---|---|
 | 更新到当前通道的最新版 | 菜单 2 | 只替换内核二进制并重启服务，不影响配置 |
-| 切换通道 | 菜单 9 | 选择 `stable` 或 `alpha` 后下载对应内核；已在该通道时会提示无需重复操作 |
+| 切换通道 | 菜单 9 | 选择 `stable` 或 `alpha` 后下载对应内核。已在该通道时会提示无需重复操作 |
 
 ### 版本号
 
@@ -396,7 +396,7 @@ bash install.sh --channel alpha    # 测试版内核
 
 ### IP 转发
 
-安装器会写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding` 并设 `accept_ra=2`；卸载时该文件一并删除。如需保留，请在卸载后自行恢复。旧版本写过的通用名文件 `/etc/sysctl.d/99-ip-forward.conf` 卸载时只删除脚本写入的那两行，文件里其他内容保留，删空才删文件。
+安装器会写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding` 并设 `accept_ra=2`。卸载时该文件一并删除。如需保留，请在卸载后自行恢复。旧版本写过的通用名文件 `/etc/sysctl.d/99-ip-forward.conf` 卸载时只删除脚本写入的那两行，文件里其他内容保留，删空才删文件。
 
 ### 系统准备（可选）
 
@@ -527,7 +527,7 @@ systemctl enable --now sshd
 
 **服务启动失败，日志提到 nftables 或 `auto-redirect`**
 
-装 `nftables`（`apt install -y nftables`），或把配置里的 `tun.auto-redirect` 改为 `false` 后重启服务——TUN 仍靠 `auto-route` 工作，只是少了自动重定向规则。
+装 `nftables`（`apt install -y nftables`），或把配置里的 `tun.auto-redirect` 改为 `false` 后重启服务。TUN 仍靠 `auto-route` 工作，只是少了自动重定向规则。
 
 **容器里没有 `/dev/net/tun`**
 
@@ -535,19 +535,19 @@ systemctl enable --now sshd
 
 **面板打不开**
 
-地址必须以 `/ui` 结尾（`http://<IP>:9090/ui`）；确认防火墙或云安全组放行 9090；提示需要密钥时，密钥在安装结束的横幅里，或到菜单 10 → 5 查看 / 更换。只想本机访问就把 `external-controller` 改成 `127.0.0.1:9090`。
+地址必须以 `/ui` 结尾（`http://<IP>:9090/ui`）。确认防火墙或云安全组放行 9090。提示需要密钥时，密钥在安装结束的横幅里，或到菜单 10 → 5 查看 / 更换。只想本机访问就把 `external-controller` 改成 `127.0.0.1:9090`。
 
 **7890 端口被外部扫到**
 
-`mixed-port` 没有鉴权，只能用防火墙限制来源；不需要局域网代理时把 `allow-lan` 关闭。
+`mixed-port` 没有鉴权，只能用防火墙限制来源。不需要局域网代理时把 `allow-lan` 关闭。
 
 **安装命令 404 或 raw 拉不下来**
 
-换 jsDelivr 镜像，或在原地址前加 `https://gh-proxy.com/` 或 `https://github.boki.moe/` 前缀——这两个也是脚本内置的备用镜像。脚本地址固定使用 `main` 分支，不接受任何位置参数。
+换 jsDelivr 镜像，或在原地址前加 `https://gh-proxy.com/` 或 `https://github.boki.moe/` 前缀。这两个也是脚本内置的备用镜像。脚本地址固定使用 `main` 分支，不接受任何位置参数。
 
 **执行完 `install.sh` 文件不见了**
 
-安装成功后脚本会删除自身，属预期行为；管道执行、在仓库源码目录内运行、以及安装失败时都会保留文件。
+安装成功后脚本会删除自身，属预期行为。管道执行、在仓库源码目录内运行、以及安装失败时都会保留文件。
 
 **覆盖安装后自定义端口、规则都没了**
 
@@ -555,7 +555,7 @@ systemctl enable --now sshd
 
 **添加订阅后没有节点**
 
-订阅必须是 Clash / mihomo 兼容的 YAML，`base64` 之类的通用订阅不行；先在浏览器直接打开链接确认能下载到内容，再检查面板里对应的 `provider` 是否刷新成功。
+订阅必须是 Clash / mihomo 兼容的 YAML，`base64` 之类的通用订阅不行。先在浏览器直接打开链接确认能下载到内容，再检查面板里对应的 `provider` 是否刷新成功。
 
 **日志时间与本地时间不一致**
 
@@ -590,13 +590,13 @@ Alpine 用 OpenRC：服务操作走 `rc-service mihomo start|stop|restart`，自
 
 - 仓库里不含任何订阅地址、节点信息或凭据。根目录的 `config.yaml` 是**不含订阅的默认模板**，被 `.gitignore` 显式例外放行，必须随脚本分发。
 - `.gitignore` 会挡住：`.env` / `.env.*` / `*.env`、`config.yaml` / `config.yml` / `config.json` / `config*.yaml` / `config*.yml` / `*.config.yaml` / `*.config.yml`（根目录模板与 `*.example.*` 除外）、订阅与节点文件（`*.sub`、`subscription*`、`subscribe*`、`nodes.*`）、证书私钥（`*.pem`、`*.key`、`*.crt`、`*.p12`、`id_rsa*` 等）、日志备份与编辑器产物。
-- 忽略规则只作用于**尚未被 Git 跟踪**的文件。已经 `git add` 过的文件不会因为新增规则自动移出版本控制，提交前仍需自行确认。
-- 目标机上 `/root/mihomo/config.yaml` 里的订阅链接与面板密钥不在本仓库范围内，需要你自行保管；分享配置或截图前请先脱敏。
+- 忽略规则只作用于**尚未被 Git 跟踪**的文件。已经 `git add` 过的文件不会因为新增规则移出版本控制，提交前仍需自行确认。
+- 目标机上 `/root/mihomo/config.yaml` 里的订阅链接与面板密钥不在本仓库范围内，需要你自行保管。分享配置或截图前请先脱敏。
 
 **运行风险**
 
 - 脚本会修改系统服务与 `sysctl` 参数，**执行前请阅读源码**，尤其是 `install.sh` 的依赖安装与服务写入部分。
-- 管理面板默认监听 `0.0.0.0:9090`，请保留密钥鉴权，或用防火墙限制来源；`mixed-port` 7890 不鉴权，同样不要直接暴露在公网。
+- 管理面板默认监听 `0.0.0.0:9090`，请保留密钥鉴权，或用防火墙限制来源。`mixed-port` 7890 不鉴权，同样不要直接暴露在公网。
 - 卸载会删除 `/root/mihomo/` 下的配置与订阅，操作前先确认是否需要保留订阅配置。
 - 本项目仅用于学习与自建网络环境，请遵守所在地区的法律法规。
 
