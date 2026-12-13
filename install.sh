@@ -5,7 +5,7 @@
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.13
+# ver    : 2.6.14
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.13"
+readonly SCRIPT_VERSION="2.6.14"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -54,9 +54,6 @@ readonly SHELL_FILE="/usr/bin/mihomo"
 readonly SERVICE_SYSTEMD="/etc/systemd/system/mihomo.service"
 readonly SERVICE_OPENRC="/etc/init.d/mihomo"
 readonly SYSCTL_FILE="/etc/sysctl.d/99-mihomo-forward.conf"
-# 旧版的通用名文件，卸载时由 mihomo.sh 清理其中的转发设置；安装器只写上面的独占文件
-# shellcheck disable=SC2034
-readonly SYSCTL_FILE_LEGACY="/etc/sysctl.d/99-ip-forward.conf"
 
 # 仓库地址与脚本发布通道：脚本与配套文件固定取自 main 分支。
 readonly REPO_URL="https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts"
@@ -95,6 +92,7 @@ controller_secret=""   # 面板密钥，安装时本地生成并写入配置
 secret_enabled=1       # 是否启用面板密钥：1=启用 0=禁用（由 ask_secret 决定）
 keep_existing=1        # 覆盖安装是否保留现有订阅与配置：1=保留并备份 0=不保留不备份（由 prepare_dirs 决定）
 tmp_files=()
+lock_held_dir=""       # 本进程创建（或 exec 接管）的目录锁路径，cleanup 时删除；借用父进程锁时为空
 self_installer=""      # 本次运行的安装脚本绝对路径，由 resolve_self_path 在 cd 之前填充
 
 # 颜色常量由 setup_colors 按终端能力初始化，默认全部为空字符串，
@@ -180,8 +178,10 @@ kv() {
     printf '%s%s%s %s\n' "$COLOR_CYAN" "$label" "$COLOR_RESET" "$value"
 }
 
-# 清理脚本运行期间登记的临时文件与临时目录。
+# 清理脚本运行期间登记的临时文件与临时目录，并释放本进程持有的目录锁。
 # 只删除 tmp_files 中登记且由本脚本创建的对象，避免误删用户既有文件。
+# 目录锁只删自己创建（或 exec 接管）的那把：借用父进程锁的子安装器 lock_held_dir
+# 为空，不会误删父进程的锁；flock 随进程退出自动释放，无需处理。
 cleanup() {
     local temp_path
 
@@ -189,6 +189,11 @@ cleanup() {
         [[ -n "$temp_path" && -e "$temp_path" ]] || continue
         rm -rf -- "$temp_path"
     done
+    if [[ -n "${lock_held_dir:-}" ]]; then
+        rm -f -- "${lock_held_dir}/pid" 2>/dev/null || true
+        rmdir -- "$lock_held_dir" 2>/dev/null || true
+        lock_held_dir=""
+    fi
     return 0
 }
 
@@ -225,29 +230,78 @@ print_script_header() {
     hreq
 }
 
-# 检查指定命令是否可用。
 # 防止两个窗口同时操作互相覆盖：整个脚本只允许一个实例在改系统。
-# 菜单重装会调用子安装器，子进程带 MH_LOCK_HELD=1 继承父进程的锁，不重复抢。
-# flock 不可用时（精简系统）退化为 mkdir 原子锁；锁目录在 /run，重启自动清。
+# 锁放在 root 独占目录 /run/mihomo-scripts（700）：/run/lock 所有人可写，
+# 低权限进程可预埋符号链接，让 root 打开锁文件时截断目标文件，故不用。
+# flock 可用时用描述符 9 持锁；不可用时（精简系统）退化为 mkdir 原子锁，
+# 锁目录内写 pid 文件标明持有者；锁在 /run 下，重启自动清。
+# 继承判断不只看环境变量：flock 模式验证描述符 9 确实指向锁文件，目录锁
+# 模式验证 pid 文件。菜单重装的子安装器借用父进程的锁（不负责删除），
+# 自更新/重装 exec 换进程后同 pid 接管并负责删除；预先导出 MH_LOCK_HELD=1
+# 而没有真实锁的，一律按未持锁处理。
 acquire_lock() {
-    [[ "${MH_LOCK_HELD:-}" == "1" ]] && return 0
-    local lock_file="/run/lock/mihomo-scripts.lock" lock_dir="/run/lock/mihomo-scripts.lock.d"
-    mkdir -p /run/lock 2>/dev/null || true
-    # 先在子 shell 里试开锁文件：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来
-    if command -v flock >/dev/null 2>&1 && (exec 9>"$lock_file") 2>/dev/null; then
-        exec 9>"$lock_file"
-        if ! flock -n 9; then
-            die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+    local lock_home="/run/mihomo-scripts"
+    local lock_file="${lock_home}/lock" lock_dir="${lock_home}/lock.d"
+    local owner_pid=""
+
+    if [[ "${MH_LOCK_HELD:-}" == "1" ]]; then
+        # flock 继承：描述符 9 必须真实存在且指向锁文件
+        if [[ -e /proc/$$/fd/9 ]] \
+            && [[ "$(readlink /proc/$$/fd/9 2>/dev/null)" == "$lock_file" ]]; then
+            return 0
         fi
-    else
-        if ! mkdir "$lock_dir" 2>/dev/null; then
-            die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        # 目录锁继承：pid 与本进程相同是 exec 接管（负责删除），
+        # 与父进程相同是子安装器借用（不删除）；其余情况不认。
+        if [[ "${MH_LOCK_DIR_HELD:-}" == "$lock_dir" && -d "$lock_dir" && ! -L "$lock_dir" ]]; then
+            owner_pid=$(cat "${lock_dir}/pid" 2>/dev/null || true)
+            if [[ "$owner_pid" == "$$" ]]; then
+                lock_held_dir="$lock_dir"
+                return 0
+            fi
+            if [[ -n "$owner_pid" && "$owner_pid" == "$PPID" ]]; then
+                return 0
+            fi
         fi
-        trap 'rmdir /run/lock/mihomo-scripts.lock.d 2>/dev/null' EXIT
+        # 环境变量声称持锁却验不过：按未持锁继续抢，抢不到自然会报错
     fi
+
+    # 锁目录必须 root 独占：已存在但属主不对或是符号链接时拒绝使用
+    if [[ -L "$lock_home" ]] \
+        || { [[ -e "$lock_home" ]] && [[ ! -d "$lock_home" || ! -O "$lock_home" ]]; }; then
+        die "锁目录 ${lock_home} 异常（符号链接或属主非 root），请检查后重试"
+    fi
+    if ! mkdir -p "$lock_home" 2>/dev/null || ! chmod 700 "$lock_home" 2>/dev/null; then
+        die "无法创建锁目录 ${lock_home}，请检查 /run 是否可写"
+    fi
+
+    if command -v flock >/dev/null 2>&1; then
+        if [[ -L "$lock_file" ]] \
+            || { [[ -e "$lock_file" ]] && [[ ! -f "$lock_file" || ! -O "$lock_file" ]]; }; then
+            die "锁文件 ${lock_file} 异常（符号链接或属主非 root），请检查后重试"
+        fi
+        # 先在子 shell 里试开：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来。
+        # 用 >> 追加打开，不截断文件内容。
+        if (exec 9>>"$lock_file") 2>/dev/null; then
+            exec 9>>"$lock_file"
+            if ! flock -n 9; then
+                die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+            fi
+            export MH_LOCK_HELD=1
+            return 0
+        fi
+        # 试开失败（如文件系统只读）退化为目录锁，再失败由下面统一报错
+    fi
+
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+    fi
+    printf '%s\n' "$$" >"${lock_dir}/pid" 2>/dev/null || true
+    lock_held_dir="$lock_dir"
     export MH_LOCK_HELD=1
+    export MH_LOCK_DIR_HELD="$lock_dir"
 }
 
+# 检查指定命令是否可用。
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 # 是否处于交互终端：curl | bash 等管道场景下为假，
@@ -346,7 +400,7 @@ confirm() { # $1=提示语 $2=默认值
     [[ "$ans" =~ ^[Yy] ]]
 }
 
-# YAML 双引号值转义。
+# YAML 双引号值转义（单行字段用：换行/制表压成空格，适合订阅链接与名称）。
 sanitize_yaml() {
     local v="$1"
     v=${v//$'\r'/}
@@ -354,6 +408,23 @@ sanitize_yaml() {
     v=${v//$'\t'/ }
     v=${v//\\/\\\\}
     v=${v//\"/\\\"}
+    printf '%s' "$v"
+}
+
+# YAML 双引号值完整转义（面板密钥用：控制字符写成转义序列，读回时原样还原，
+# 不能像 sanitize_yaml 那样压成空格，否则沿用旧密钥会悄悄改变密钥本身）。
+escape_yaml_dq() {
+    local v="$1"
+    v=${v//\\/\\\\}
+    v=${v//\"/\\\"}
+    v=${v//$'\n'/\\n}
+    v=${v//$'\r'/\\r}
+    v=${v//$'\t'/\\t}
+    v=${v//$'\b'/\\b}
+    v=${v//$'\f'/\\f}
+    v=${v//$'\v'/\\v}
+    v=${v//$'\a'/\\a}
+    v=${v//$'\e'/\\e}
     printf '%s' "$v"
 }
 
@@ -478,39 +549,78 @@ require_downloader() {
     die "未检测到 curl / wget，本脚本的下载功能依赖其中之一，请先安装后重试"
 }
 
-# 安装运行依赖，按实际需要裁剪（curl/wget 由 require_downloader 保证有其一，
-# 都不自动安装；也不含 yq/git/nano）
+# 命令所属包名：flock 在 util-linux（Alpine 为 util-linux-misc），
+# pgrep 在 procps 系，其余与命令同名。
+pkg_name_for() { # $1=命令
+    case "$1" in
+        flock)
+            [[ "$pkg_mgr" == "apk" ]] && printf 'util-linux-misc' || printf 'util-linux'
+            ;;
+        pgrep)
+            case "$pkg_mgr" in
+                dnf|pacman) printf 'procps-ng' ;;
+                *)          printf 'procps' ;;
+            esac
+            ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# 安装运行依赖：只装缺失的，不整组重装（curl/wget 由 require_downloader
+# 保证有其一，都不自动安装；也不含 yq/git/nano）。
+# 必需工具（unzip/gzip/jq）装不上就在改系统（sysctl/服务/配置）前中止；
+# flock 缺失有目录锁退化、pgrep 缺失有 /proc 兜底，只警告不中止。
+# Arch 不做部分升级：有缺失就中止并提示先完整升级，不自动 pacman -Syu。
 install_dependencies() {
-    local core=(unzip gzip jq ca-certificates iptables)
-    local miss=() t
+    local -a want_pkgs=() miss=()
+    local t tz_pkg=""
+
+    for t in unzip gzip jq iptables flock pgrep; do
+        command_exists "$t" || want_pkgs+=("$(pkg_name_for "$t")")
+    done
+    # 证书包不是命令：以证书文件是否存在为准
+    [[ -f /etc/ssl/certs/ca-certificates.crt ]] || want_pkgs+=("ca-certificates")
+    # 时区数据：openSUSE 包名为 timezone，缺失仅影响日志时间显示
+    if [[ ! -d /usr/share/zoneinfo ]]; then
+        [[ "$pkg_mgr" == "zypper" ]] && tz_pkg="timezone" || tz_pkg="tzdata"
+        want_pkgs+=("$tz_pkg")
+    fi
+    # ip 命令以功能探测为准：Alpine 自带的 busybox ip 不支持 -o 输出
+    if ! ip -o -4 addr show scope global >/dev/null 2>&1; then
+        want_pkgs+=("$(pkg_iproute_name)")
+    fi
+
+    if (( ${#want_pkgs[@]} == 0 )); then
+        log_success "运行依赖已就绪"
+        return 0
+    fi
 
     if [[ "$pkg_mgr" == "none" ]]; then
-        log_warn "跳过依赖安装（未识别的包管理器）"
+        log_warn "跳过依赖安装（未识别的包管理器），缺失：${want_pkgs[*]}"
+    elif [[ "$pkg_mgr" == "pacman" ]]; then
+        # Arch 部分升级不受官方支持：不先完整升级就 pacman -S 可能弄坏系统。
+        # 不替用户自动 -Syu（耗时且可能要处理冲突），中止并给出明确指令。
+        log_error "缺少依赖：${want_pkgs[*]}"
+        die "Arch 请先完整升级再装依赖：pacman -Syu ${want_pkgs[*]}，然后重新运行安装脚本"
     else
         # 全新系统或刚建的容器软件包列表可能是空的，先更新一次，否则 unzip、jq 会装不上
         if [[ "$pkg_mgr" == "apt" ]]; then
             log_info "正在更新软件包列表..."
             apt-get update -qq >/dev/null 2>&1 || log_warn "软件包列表更新失败，依赖可能装不上"
         fi
-        log_info "正在安装依赖：${core[*]}"
-        pkg_install "${core[@]}" || log_warn "部分依赖安装失败，后续步骤可能受影响"
-        # 时区数据：openSUSE 包名为 timezone，缺失仅影响日志时间显示
-        pkg_install tzdata >/dev/null 2>&1 || pkg_install timezone >/dev/null 2>&1 || true
-        # ip 命令以功能探测为准：Alpine 自带的 busybox ip 不支持 -o 输出
-        if ! ip -o -4 addr show scope global >/dev/null 2>&1; then
-            pkg_install "$(pkg_iproute_name)" >/dev/null 2>&1 || true
-        fi
+        log_info "正在安装缺失依赖：${want_pkgs[*]}"
+        pkg_install "${want_pkgs[@]}" || log_warn "部分依赖安装失败，下面逐项校验"
     fi
 
-    # 下载器已由 require_downloader 保证有其一，这里只校验其余实际用到的命令
     for t in unzip gzip jq; do
         command_exists "$t" || miss+=("$t")
     done
     if (( ${#miss[@]} )); then
-        log_warn "缺少必要工具：${miss[*]}，请手动安装后重试"
-    else
-        log_success "运行依赖已就绪"
+        die "缺少必要工具：${miss[*]}，请手动安装后重试（尚未改动系统配置）"
     fi
+    command_exists flock || log_warn "未检测到 flock，运行锁将退化为目录锁（功能不受影响）"
+    command_exists pgrep || log_warn "未检测到 pgrep，进程检查将使用 /proc 兜底"
+    log_success "运行依赖已就绪"
 }
 
 # 有 curl 用 curl，没有则退回 wget：两种工具的参数差异在本层屏蔽，
@@ -885,7 +995,10 @@ service_do() { # $1=start|stop|restart
             systemctl "$1" mihomo
             ;;
         openrc)
-            rc-service mihomo "$1"
+            # 关闭锁描述符 9：supervise-daemon 的 supervisor 是常驻进程，
+            # 继承了描述符就会一直占着运行锁，脚本退出后也进不来。
+            # systemd 由 init 拉起服务、不继承描述符，无此问题。
+            rc-service mihomo "$1" 9>&-
             ;;
         *)
             log_error "当前 init 系统不受支持"
@@ -903,10 +1016,11 @@ service_enable_toggle() { # $1=enable|disable
             systemctl "$1" mihomo >/dev/null 2>&1
             ;;
         openrc)
+            # 同 service_do：不把锁描述符 9 传给 OpenRC 的子进程
             if [[ "$1" == "enable" ]]; then
-                rc-update add mihomo default >/dev/null 2>&1
+                rc-update add mihomo default >/dev/null 2>&1 9>&-
             else
-                rc-update del mihomo >/dev/null 2>&1
+                rc-update del mihomo >/dev/null 2>&1 9>&-
             fi
             ;;
         *)
@@ -1353,41 +1467,92 @@ install_service() {
     service_enable_toggle enable || log_warn "启用开机自启失败"
 }
 
-# 下载并安装 zashboard 管理面板。
+# 下载并安装管理面板（zashboard），失败只告警不影响内核。
+# 压缩包来自网络：解压前先查条目清单，拒绝绝对路径、.. 与符号链接条目，
+# 避免把指向系统目录的链接当面板装上、或解压时顺着链接写到外面；
+# 新面板先暂存校验，成功后才与旧目录交换，失败时旧面板保持可用。
 install_webui() {
     local zip="${ROOT_DIR}/gh-pages.zip"
     local tmpdir="${ROOT_DIR}/.webui-tmp"
+    local stage="${ROOT_DIR}/.ui-new" old_ui="${ROOT_DIR}/.ui-old"
     local -a dirs=()
+    local listing entry
 
     log_info "开始下载管理面板..."
     download_file "$WEBUI_URL" "$zip" "管理面板" probe_asset || return 1
 
+    # 条目清单：-Z1 列文件名查路径穿越，-Z -l 的权限列查符号链接（l 开头）。
+    # 旧版 unzip 不支持 -Z 时退回 -l 解析；清单取不到就拒绝安装，不盲目解压。
+    if ! listing=$(unzip -Z1 "$zip" 2>/dev/null); then
+        listing=$(unzip -l "$zip" 2>/dev/null | awk 'NR > 3 && NF >= 4 { print $4 }') || listing=""
+    fi
+    if [[ -z "$listing" ]]; then
+        rm -f -- "$zip"
+        log_error "面板压缩包无法读取条目清单，已放弃安装"
+        return 1
+    fi
+    while IFS= read -r entry; do
+        case "$entry" in
+            /*|../*|*/../*|*/..)
+                rm -f -- "$zip"
+                log_error "面板压缩包含不安全路径条目：${entry}，已放弃安装"
+                return 1
+                ;;
+        esac
+    done <<<"$listing"
+    if unzip -Z -l "$zip" 2>/dev/null | grep -q '^l'; then
+        rm -f -- "$zip"
+        log_error "面板压缩包含符号链接条目，已放弃安装"
+        return 1
+    fi
+
     rm -rf -- "$tmpdir"
     if ! unzip -oq "$zip" -d "$tmpdir"; then
         rm -f -- "$zip"
+        rm -rf -- "$tmpdir"
         log_error "面板压缩包解压失败"
         return 1
     fi
     rm -f -- "$zip"
 
+    # 解压后再兜底查一遍符号链接（清单解析漏掉时仍能拦住）
+    if [[ -n "$(find "$tmpdir" -type l -print -quit 2>/dev/null)" ]]; then
+        rm -rf -- "$tmpdir"
+        log_error "面板压缩包含符号链接，已放弃安装"
+        return 1
+    fi
+
     shopt -s nullglob
     dirs=("${tmpdir}"/*-gh-pages)
     shopt -u nullglob
 
-    if (( ${#dirs[@]} == 0 )); then
+    if (( ${#dirs[@]} == 0 )) || [[ ! -d "${dirs[0]}" || -L "${dirs[0]}" \
+        || ! -f "${dirs[0]}/index.html" ]]; then
         rm -rf -- "$tmpdir"
-        log_error "面板压缩包结构异常，未找到 gh-pages 目录"
+        log_error "面板压缩包结构异常，未找到含 index.html 的 gh-pages 目录"
         return 1
     fi
 
-    rm -rf -- "${ROOT_DIR}/ui"
-    if ! mv -f -- "${dirs[0]}" "${ROOT_DIR}/ui"; then
-        rm -rf -- "$tmpdir"
-        log_error "面板目录安装失败"
+    # 先暂存新目录并设好权限，全部成功后才交换，旧面板最后才删
+    rm -rf -- "$stage" "$old_ui"
+    if ! mv -f -- "${dirs[0]}" "$stage"; then
+        rm -rf -- "$tmpdir" "$stage"
+        log_error "面板目录安装失败（旧面板未改动）"
         return 1
     fi
     rm -rf -- "$tmpdir"
-    chmod -R a+rX "${ROOT_DIR}/ui"
+    chmod -R a+rX "$stage"
+    if [[ -e "${ROOT_DIR}/ui" ]]; then
+        mv -f -- "${ROOT_DIR}/ui" "$old_ui" || { rm -rf -- "$stage"; log_error "面板目录安装失败（旧面板未改动）"; return 1; }
+    fi
+    if ! mv -f -- "$stage" "${ROOT_DIR}/ui"; then
+        # 交换失败：把旧面板搬回来
+        [[ -e "$old_ui" ]] && mv -f -- "$old_ui" "${ROOT_DIR}/ui" 2>/dev/null || true
+        rm -rf -- "$stage"
+        log_error "面板目录安装失败（已恢复旧面板）"
+        return 1
+    fi
+    rm -rf -- "$old_ui"
     log_success "管理面板已安装"
 }
 
@@ -1675,10 +1840,11 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
     return 0
 }
 
-# 回滚配置到备份：失败时给出可手动执行的恢复命令。
+# 回滚配置到备份：走 atomic_install 原子替换，不原地截断正式配置，
+# 中途中断也不会留下半份文件。失败时给出可手动执行的恢复命令。
 rollback_config() { # $1=备份路径
     local bak="$1"
-    if cp -f -- "$bak" "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"; then
+    if atomic_install "$bak" "$CONFIG_FILE" 600; then
         log_warn "已回滚到备份：${bak}"
         return 0
     fi
@@ -1773,25 +1939,62 @@ warn_secret_disabled() {
 }
 
 # 读取配置中的面板密钥，仅在非空时输出。
+# 按 YAML 引号规则还原：双引号解析转义序列（\" \\ \n 等），单引号把两个
+# 单引号还原为一个；否则沿用旧密钥时 'a"b' 会被读错、写回时写成非法 YAML。
 read_controller_secret() { # $1=配置文件
     local q=$'\x27'
     awk -v q="$q" '
+        function hexval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
         /^secret:[[:space:]]*/ {
             v = $0
             sub(/^secret:[[:space:]]*/, "", v)
             sub(/[[:space:]]+$/, "", v)
             c = substr(v, 1, 1)
-            if (c == "\"" || c == q) {
-                # 带引号：取到配对的结束引号为止，后面的行尾注释丢弃
-                v = substr(v, 2)
-                p = index(v, c)
-                if (p > 0) v = substr(v, 1, p - 1)
+            if (c == "\"") {
+                # 双引号：逐字解析转义，取到未转义的结束引号为止，行尾注释丢弃
+                out = ""; i = 2; n = length(v)
+                while (i <= n) {
+                    ch = substr(v, i, 1)
+                    if (ch == "\"") break
+                    if (ch == "\\" && i < n) {
+                        e = substr(v, i + 1, 1); i += 2
+                        if (e == "n") out = out "\n"
+                        else if (e == "t") out = out "\t"
+                        else if (e == "r") out = out "\r"
+                        else if (e == "b") out = out "\010"
+                        else if (e == "f") out = out "\014"
+                        else if (e == "v") out = out "\013"
+                        else if (e == "a") out = out "\007"
+                        else if (e == "e") out = out "\033"
+                        else if (e == "x" && i + 1 <= n) {
+                            h1 = hexval(substr(v, i, 1)); h2 = hexval(substr(v, i + 1, 1))
+                            if (h1 >= 0 && h2 >= 0) { out = out sprintf("%c", h1 * 16 + h2); i += 2 }
+                            else out = out "x"
+                        }
+                        else out = out e
+                    } else {
+                        out = out ch; i++
+                    }
+                }
+                v = out
+            } else if (c == q) {
+                # 单引号：内部两个单引号表示一个单引号，其余字面
+                out = ""; i = 2; n = length(v)
+                while (i <= n) {
+                    ch = substr(v, i, 1)
+                    if (ch == q) {
+                        if (substr(v, i + 1, 1) == q) { out = out q; i += 2; continue }
+                        break
+                    }
+                    out = out ch; i++
+                }
+                v = out
             } else {
                 # 不带引号：去掉行尾的 " #注释"
                 sub(/[[:space:]]+#.*$/, "", v)
                 if (v ~ /^#/) v = ""
             }
-            if (v != "") print v
+            if (v != "") printf "%s", v
             exit
         }
     ' "$1" 2>/dev/null || true
@@ -1824,7 +2027,9 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
     # 单趟流式处理会先命中 controller 分支而漏掉占位空值，导致出现重复 secret 键。
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    MH_SECRET="$new" awk -v q="$q" '
+    # 写入前按 YAML 双引号规则转义：沿用的旧密钥可能含引号/反斜杠，
+    # 直接拼接会写出非法 YAML，或让实际密钥与显示值不一致。
+    MH_SECRET="$(escape_yaml_dq "$new")" awk -v q="$q" '
         BEGIN { s = ENVIRON["MH_SECRET"] }
         { lines[NR] = $0 }
         END {
@@ -1876,9 +2081,20 @@ controller_parts() {
     addr=$(awk '
         /^[[:space:]]*external-controller:/ {
             sub(/^[[:space:]]*external-controller:[[:space:]]*/, "")
-            gsub(/["'"'"']/, "")
             sub(/[[:space:]]+$/, "")
-            print
+            c = substr($0, 1, 1)
+            if (c == "\"" || c == "\047") {
+                # 带引号：只取引号内内容，行尾注释自然丢弃
+                v = substr($0, 2)
+                p = index(v, c)
+                if (p > 0) v = substr(v, 1, p - 1)
+                print v
+            } else {
+                # 不带引号：去掉行尾的 " #注释"，否则注释会被算进端口
+                sub(/[[:space:]]+#.*$/, "")
+                sub(/[[:space:]]+$/, "")
+                print
+            }
             exit
         }
     ' "$CONFIG_FILE" 2>/dev/null || true)
@@ -1910,6 +2126,8 @@ panel_url() {
             ;;
     esac
 
+    # IPv6 主机在 URL 中必须带方括号，否则拼成 http://::1:9090/ui 打不开
+    [[ "$host" == *:* ]] && host="[${host}]"
     printf 'http://%s:%s/ui' "$host" "$port"
 }
 

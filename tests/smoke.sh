@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/10 根目录资源'
+title '1/12 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/10 目录结构（根目录单一来源）'
+title '2/12 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/10 bash 语法'
+title '3/12 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/10 行尾必须为 LF'
+title '4/12 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/10 版本号一致性'
+title '5/12 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/10 固定 main 来源（无脚本通道）'
+title '6/12 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/10 mihomo 内核通道 stable / alpha 保留'
+title '7/12 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/10 可执行位 / shellcheck'
+title '8/12 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -223,9 +223,9 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/10 OpenRC 日志转发 ----------
+# ---------- 9/12 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/10 OpenRC 日志转发'
+title '9/12 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
@@ -233,13 +233,22 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/10 关键路径回归 ----------
+# ---------- 10/12 关键路径回归 ----------
 # 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
-title '10/10 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+title '10/12 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
 fn_body() { # $1=文件 $2=函数名
-    awk -v fn="$2" 'index($0, fn "()") == 1 { f = 1 } f { print } f && /^}$/ { exit }' "$1"
+    # 单行定义（name() { ...; }）只取该行，否则会把下一个函数也吞进来
+    awk -v fn="$2" '
+        index($0, fn "()") == 1 {
+            f = 1; print
+            if ($0 ~ /\}[[:space:]]*$/) exit
+            next
+        }
+        f { print }
+        f && /^}$/ { exit }
+    ' "$1"
 }
 
 # STEP_TOTAL 必须等于 install_mihomo 内 step 调用次数，否则进度序号永远走不满。
@@ -352,20 +361,45 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/11 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
-title '11/11 修复回归（2.6.12 的 A/B 修复）'
+# ---------- 11/12 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/12 修复回归（2.6.12 的 A/B 修复）'
 
 # 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
-fn_names() { grep -oE '^[a-z_0-9]+\(\) \{$' "$1" | sed 's/() {$//' | sort -u; }
+# fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
+# 旧正则要求独占行尾，曾漏掉约一半共用函数（ensure_controller_secret 等）。
+fn_names() { grep -oE '^[a-z_0-9]+\(\)' "$1" | sed 's/()$//' | sort -u; }
+shared_names="$(comm -12 <(fn_names "${ROOT_DIR}/install.sh") <(fn_names "${ROOT_DIR}/mihomo.sh"))"
+shared_total="$(printf '%s\n' "$shared_names" | grep -c .)"
 sync_bad=0
-for fn in $(comm -12 <(fn_names "${ROOT_DIR}/install.sh") <(fn_names "${ROOT_DIR}/mihomo.sh")); do
-    case "$fn" in main|setup_colors|detect_network_info|backup_config|is_interactive) continue ;; esac
+compared=0
+whitelisted=0
+for fn in $shared_names; do
+    case "$fn" in
+        main|setup_colors|detect_network_info|backup_config|is_interactive)
+            whitelisted=$((whitelisted + 1))
+            continue
+            ;;
+    esac
+    compared=$((compared + 1))
     if [[ "$(fn_body "${ROOT_DIR}/install.sh" "$fn")" != "$(fn_body "${ROOT_DIR}/mihomo.sh" "$fn")" ]]; then
         bad "共用函数 ${fn} 两份不一致"
         sync_bad=1
     fi
 done
-(( sync_bad == 0 )) && ok '共用函数两份一致（白名单外）'
+(( sync_bad == 0 )) && ok "共用函数两份一致（白名单外比对 ${compared} 个）"
+if (( compared + whitelisted == shared_total )); then
+    ok "共用函数比对计数完整（共 ${shared_total} 个，白名单 ${whitelisted} 个）"
+else
+    bad "共用函数比对计数不完整（共 ${shared_total}，比对 ${compared}，白名单 ${whitelisted}）"
+fi
+# 防正则退回：带行尾注释与单行定义的代表函数必须在同名清单里
+for fn in command_exists ensure_controller_secret download_file service_do; do
+    if grep -qx "$fn" <<<"$shared_names"; then
+        ok "同步检查覆盖 ${fn}"
+    else
+        bad "同步检查漏掉 ${fn}（fn_names 正则可能退回旧写法）"
+    fi
+done
 
 # A7：段头正则必须允许行尾注释，旧写法不许回来。
 if grep -qF 'proxy-providers:[[:space:]]*$' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh"; then
@@ -387,6 +421,179 @@ if fn_body "${ROOT_DIR}/mihomo.sh" wait_active | grep -q 'ok >= need'; then
 else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
+
+# ---------- 12/12 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
+# 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
+title '12/12 修复回归（2.6.14）'
+tmp_dir="$(mktemp -d)"
+harness="${tmp_dir}/harness.sh"
+{
+    printf '%s\n' 'log_info() { :; }' 'log_warn() { :; }' 'log_error() { :; }' 'log_success() { :; }'
+    printf '%s\n' 'die() { printf "DIE:%s\n" "$*" >&2; exit 1; }'
+    printf '%s\n' 'detect_network_info() { :; }'
+    printf '%s\n' 'tmp_files=()' 'lock_held_dir=""' 'controller_secret=""' 'ipv4=""'
+    printf 'ROOT_DIR=%q\n' "$tmp_dir"
+    fn_body "${ROOT_DIR}/mihomo.sh" clean_legacy_sysctl
+    fn_body "${ROOT_DIR}/mihomo.sh" escape_yaml_dq
+    fn_body "${ROOT_DIR}/mihomo.sh" read_controller_secret
+    fn_body "${ROOT_DIR}/mihomo.sh" ensure_controller_secret
+    fn_body "${ROOT_DIR}/mihomo.sh" is_semver
+    fn_body "${ROOT_DIR}/mihomo.sh" compare_semver
+    fn_body "${ROOT_DIR}/mihomo.sh" version_update_decision
+    fn_body "${ROOT_DIR}/mihomo.sh" controller_parts
+    fn_body "${ROOT_DIR}/mihomo.sh" panel_url
+    fn_body "${ROOT_DIR}/mihomo.sh" cleanup
+    # 锁路径改到临时目录：CI 非 root 写不了 /run/mihomo-scripts
+    fn_body "${ROOT_DIR}/mihomo.sh" acquire_lock | sed "s|/run/mihomo-scripts|${tmp_dir}/lockhome|g"
+} >"$harness"
+
+# 旧 sysctl 清理三种情况：只有两行 / 带用户行 / 带行尾注释
+run_clean() { bash -c 'source "$1"; clean_legacy_sysctl "$2"' _ "$harness" "$1"; }
+printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.forwarding=1\n' >"${tmp_dir}/legacy1.conf"
+if run_clean "${tmp_dir}/legacy1.conf" && [[ ! -e "${tmp_dir}/legacy1.conf" ]]; then
+    ok '旧 sysctl 只有脚本两行时能删文件'
+else
+    bad '旧 sysctl 只有脚本两行时未删文件'
+fi
+printf 'net.core.somaxconn=1024\nnet.ipv4.ip_forward=1\nnet.ipv6.conf.all.forwarding=1 # 转发\n' >"${tmp_dir}/legacy2.conf"
+if run_clean "${tmp_dir}/legacy2.conf" \
+    && grep -q 'net.core.somaxconn=1024' "${tmp_dir}/legacy2.conf" \
+    && ! grep -q 'ip_forward' "${tmp_dir}/legacy2.conf"; then
+    ok '旧 sysctl 带用户行时只删脚本两行'
+else
+    bad '旧 sysctl 带用户行时清理结果异常'
+fi
+printf 'net.ipv4.ip_forward=1 # 备注\n' >"${tmp_dir}/legacy3.conf"
+if run_clean "${tmp_dir}/legacy3.conf" && [[ ! -e "${tmp_dir}/legacy3.conf" ]]; then
+    ok '旧 sysctl 行尾注释写法能删'
+else
+    bad '旧 sysctl 行尾注释写法未删'
+fi
+
+# 面板密钥 YAML 引号往返：单引号 / 单引号转义 / 双引号转义 / 沿用写回
+read_secret() { bash -c 'source "$1"; read_controller_secret "$2"' _ "$harness" "$1"; }
+printf "secret: 'a\"b'\n" >"${tmp_dir}/cfg1.yaml"
+if [[ "$(read_secret "${tmp_dir}/cfg1.yaml")" == 'a"b' ]]; then ok '单引号密钥按 YAML 规则读回'; else bad '单引号密钥读回异常'; fi
+printf "secret: 'it''s'\n" >"${tmp_dir}/cfg2.yaml"
+if [[ "$(read_secret "${tmp_dir}/cfg2.yaml")" == "it's" ]]; then ok '单引号双写转义读回'; else bad '单引号双写转义读回异常'; fi
+printf '%s\n' 'secret: "a\\b\"c"' >"${tmp_dir}/cfg3.yaml"
+if [[ "$(read_secret "${tmp_dir}/cfg3.yaml")" == 'a\b"c' ]]; then ok '双引号转义密钥读回'; else bad '双引号转义密钥读回异常'; fi
+printf 'external-controller: 0.0.0.0:9090\n' >"${tmp_dir}/cfg4.yaml"
+bash -c 'source "$1"; ensure_controller_secret "$2" "$3" >/dev/null' _ "$harness" "${tmp_dir}/cfg4.yaml" 'a"b\c'
+if [[ "$(read_secret "${tmp_dir}/cfg4.yaml")" == 'a"b\c' ]]; then ok '沿用含引号反斜杠的旧密钥写回后读回一致'; else bad '沿用旧密钥写回后读回不一致'; fi
+
+# 版本更新决策：前导 v / 构建号 / 非三段式 / alpha
+decide() { bash -c 'source "$1"; version_update_decision "$2" "$3" "$4"' _ "$harness" "$1" "$2" "$3"; }
+decide_bad=0
+while read -r cur lat ch expect; do
+    [[ "$(decide "$cur" "$lat" "$ch")" == "$expect" ]] || decide_bad=1
+done <<'CASES'
+v1.19.35 1.19.34 stable block
+1.19.35+build 1.19.36 stable upgrade
+1.19.35 v1.19.35 stable same
+1.19 1.19.36 stable unknown
+1.19.35 1.19 stable unknown
+alpha-abc alpha-def alpha different
+alpha-abc alpha-abc alpha same
+CASES
+if (( decide_bad == 0 )); then ok '版本更新决策（含非标准版本中止）'; else bad '版本更新决策异常'; fi
+
+# 面板地址：IPv6 方括号 / 行尾注释 / 带引号通配地址
+panel() { CONFIG_FILE="$1" bash -c 'source "$1"; ipv4="192.0.2.5"; panel_url' _ "$harness"; }
+printf 'external-controller: [::1]:9090\n' >"${tmp_dir}/cfg5.yaml"
+if [[ "$(panel "${tmp_dir}/cfg5.yaml")" == 'http://[::1]:9090/ui' ]]; then ok 'IPv6 面板地址带方括号'; else bad 'IPv6 面板地址异常'; fi
+printf 'external-controller: 127.0.0.1:9090 # 本机\n' >"${tmp_dir}/cfg6.yaml"
+if [[ "$(panel "${tmp_dir}/cfg6.yaml")" == 'http://127.0.0.1:9090/ui' ]]; then ok '面板地址忽略行尾注释'; else bad '面板地址行尾注释处理异常'; fi
+printf 'external-controller: "0.0.0.0:9091" # 面板\n' >"${tmp_dir}/cfg7.yaml"
+if [[ "$(panel "${tmp_dir}/cfg7.yaml")" == 'http://192.0.2.5:9091/ui' ]]; then ok '带引号通配面板地址解析'; else bad '带引号通配面板地址解析异常'; fi
+
+# 运行锁（flock 模式）：互斥 / 伪造环境变量 / 符号链接预埋
+lockhome="${tmp_dir}/lockhome"
+if command -v flock >/dev/null 2>&1; then
+    rm -rf "$lockhome"
+    MH_LOCK_HELD=1 bash -c 'source "$1"; acquire_lock; sleep 2' _ "$harness" &
+    holder=$!
+    sleep 1
+    if kill -0 "$holder" 2>/dev/null; then
+        ok '无真实锁时伪造 MH_LOCK_HELD 按未持锁正常抢锁'
+    else
+        bad '持锁进程提前退出'
+    fi
+    if bash -c 'source "$1"; acquire_lock' _ "$harness" 2>/dev/null; then
+        bad '第二个实例未被运行锁拒绝'
+    else
+        ok '第二个实例被运行锁拒绝'
+    fi
+    if MH_LOCK_HELD=1 bash -c 'source "$1"; acquire_lock' _ "$harness" 2>/dev/null; then
+        bad '伪造 MH_LOCK_HELD 绕过了运行锁'
+    else
+        ok '伪造 MH_LOCK_HELD 不能绕过运行锁'
+    fi
+    wait "$holder" || true
+
+    rm -rf "$lockhome"
+    mkdir -p "$lockhome"
+    printf 'important\n' >"${tmp_dir}/target.txt"
+    ln -s "${tmp_dir}/target.txt" "${lockhome}/lock"
+    if bash -c 'source "$1"; acquire_lock' _ "$harness" 2>/dev/null; then
+        bad '锁文件为符号链接时未拒绝'
+    elif [[ "$(cat "${tmp_dir}/target.txt")" == 'important' ]]; then
+        ok '锁文件符号链接被拒绝且目标未被截断'
+    else
+        bad '锁文件符号链接截断了目标文件'
+    fi
+    rm -rf "$lockhome"
+else
+    warn '无 flock，跳过 flock 模式锁测试'
+fi
+
+# 运行锁（目录锁模式）：PATH 里不放 flock，强制走 mkdir 退化路径
+stubbin="${tmp_dir}/stubbin"
+mkdir -p "$stubbin"
+for t in mkdir chmod rm rmdir cat readlink; do
+    ln -s "$(command -v "$t")" "${stubbin}/${t}"
+done
+bash_bin="$(command -v bash)"
+cat >"${tmp_dir}/lock_child.sh" <<'EOS'
+source "$HARNESS"
+acquire_lock
+cleanup
+EOS
+cat >"${tmp_dir}/lock_outer.sh" <<'EOS'
+source "$HARNESS"
+tmp_files=("$TMPFILE")
+acquire_lock
+# 子进程借用父进程的锁：退出后锁目录必须还在
+PATH="$STUBBIN" "$BASH_BIN" "$CHILD" || exit 1
+[[ -d "$LOCKHOME/lock.d" ]] || exit 1
+cleanup
+[[ ! -e "$LOCKHOME/lock.d" && ! -e "$TMPFILE" ]]
+EOS
+cat >"${tmp_dir}/lock_exec_outer.sh" <<'EOS'
+source "$HARNESS"
+acquire_lock
+exec "$BASH_BIN" "$CHILD"
+EOS
+printf 'x\n' >"${tmp_dir}/tmpfile1"
+rm -rf "$lockhome"
+if env -u MH_LOCK_HELD -u MH_LOCK_DIR_HELD PATH="$stubbin" \
+    HARNESS="$harness" STUBBIN="$stubbin" BASH_BIN="$bash_bin" \
+    CHILD="${tmp_dir}/lock_child.sh" LOCKHOME="$lockhome" TMPFILE="${tmp_dir}/tmpfile1" \
+    "$bash_bin" "${tmp_dir}/lock_outer.sh"; then
+    ok '目录锁：子进程借用不误删，cleanup 清临时文件与锁目录'
+else
+    bad '目录锁借用/cleanup 异常'
+fi
+rm -rf "$lockhome"
+if env -u MH_LOCK_HELD -u MH_LOCK_DIR_HELD PATH="$stubbin" \
+    HARNESS="$harness" BASH_BIN="$bash_bin" CHILD="${tmp_dir}/lock_child.sh" \
+    "$bash_bin" "${tmp_dir}/lock_exec_outer.sh" \
+    && [[ ! -e "${lockhome}/lock.d" ]]; then
+    ok '目录锁 exec 接管后退出不留锁目录'
+else
+    bad '目录锁 exec 接管异常'
+fi
+rm -rf -- "$tmp_dir"
 
 # ---------- 汇总 ----------
 printf '\n'

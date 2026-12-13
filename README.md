@@ -114,7 +114,7 @@ Alpine 等 OpenRC 系统靠 syslog 保存内核日志，需要 syslog 服务在�
 - 没有 `/dev/net/tun`：TUN 不可用，透明代理失效，但 `7890` 端口代理仍可正常使用；
 - 没有 nftables：服务会因 `auto-redirect` 启动失败，装好 `nftables` 或把该项改为 `false` 即可。
 
-IP 转发由安装器写入 `/etc/sysctl.d/99-ip-forward.conf`（`net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`），无需手工开启。
+IP 转发由安装器写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`（`net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`），无需手工开启。
 
 ### PVE / LXC 容器
 
@@ -181,7 +181,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 | 安装目录 / 配置 | `/root/mihomo/`（配置为 `/root/mihomo/config.yaml`） |
 | 命令入口 | `/usr/bin/mihomo` |
 | 服务 | `/etc/systemd/system/mihomo.service` 或 `/etc/init.d/mihomo` |
-| 转发参数 | `/etc/sysctl.d/99-ip-forward.conf` |
+| 转发参数 | `/etc/sysctl.d/99-mihomo-forward.conf` |
 | 面板 | `http://<本机 IP>:9090/ui`（地址与密钥在安装结束的横幅里打印） |
 
 装完直接执行 `mihomo`，进入菜单 **10 配置管理 → 1 新增机场订阅** 填入订阅链接即可。
@@ -198,7 +198,7 @@ bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/inst
 
 ### 卸载
 
-菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与 `/etc/sysctl.d/99-ip-forward.conf`，并清理旧版本残留的脚本日志文件。
+菜单 **3 卸载 mihomo** 会停止服务、取消自启、删除服务单元、`/root/mihomo/`（含早期版本重装留下的 `/root/mihomo.old`）与转发参数文件 `/etc/sysctl.d/99-mihomo-forward.conf`，并清理旧版本残留的脚本日志文件。旧版本写过的 `/etc/sysctl.d/99-ip-forward.conf` 只删除脚本写入的那两行转发设置，文件里其他内容保留，删空才删文件。
 
 卸载前会单独询问是否保留订阅配置，选保留则复制到 `/root/mihomo-config.yaml.bak`，重装后可以取回里面的订阅链接。`/usr/bin/mihomo` 不自动删除，卸载结束时会打印删除命令。
 
@@ -347,7 +347,7 @@ proxy-providers:
 - 手改 `config.yaml` 后建议先校验再重启，避免把语法错误带进运行态：
 
 ```bash
-/root/mihomo/mihomo -t -f /root/mihomo/config.yaml   # 语法校验
+/root/mihomo/mihomo -d /root/mihomo -t -f /root/mihomo/config.yaml   # 语法校验（-d 指定工作目录，避免在 ~/.config 下残留缓存）
 systemctl restart mihomo                             # 或菜单 6
 ```
 
@@ -396,7 +396,7 @@ bash install.sh --channel alpha    # 测试版内核
 
 ### IP 转发
 
-安装器会写入 `/etc/sysctl.d/99-ip-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`；卸载时该文件一并删除。如需保留，请在卸载后自行恢复。
+安装器会写入独占文件 `/etc/sysctl.d/99-mihomo-forward.conf`，开启 `net.ipv4.ip_forward` 与 `net.ipv6.conf.all.forwarding`；卸载时该文件一并删除。如需保留，请在卸载后自行恢复。旧版本写过的通用名文件 `/etc/sysctl.d/99-ip-forward.conf` 卸载时只删除脚本写入的那两行，文件里其他内容保留，删空才删文件。
 
 ### 系统准备（可选）
 

@@ -5,7 +5,7 @@
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.13
+# ver    : 2.6.14
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.13"
+readonly SCRIPT_VERSION="2.6.14"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -105,6 +105,7 @@ provider_total=0       # select_provider 统计到的订阅总数
 provider_num=""        # select_provider 选中的订阅编号
 provider_target=""     # select_provider 选中的 provider 键名（如 provider_02:）
 tmp_files=()
+lock_held_dir=""       # 本进程创建（或 exec 接管）的目录锁路径，cleanup 时删除；借用父进程锁时为空
 
 # 颜色常量由 setup_colors 按终端能力初始化，默认全部为空字符串，
 # 以保证严格模式下取值安全，且非交互环境下不输出 ANSI 控制字符。
@@ -190,8 +191,10 @@ kv() {
     printf '%s%s%s %s\n' "$COLOR_CYAN" "$label" "$COLOR_RESET" "$value"
 }
 
-# 清理脚本运行期间登记的临时文件与临时目录。
+# 清理脚本运行期间登记的临时文件与临时目录，并释放本进程持有的目录锁。
 # 只删除 tmp_files 中登记且由本脚本创建的对象，避免误删用户既有文件。
+# 目录锁只删自己创建（或 exec 接管）的那把：借用父进程锁的子安装器 lock_held_dir
+# 为空，不会误删父进程的锁；flock 随进程退出自动释放，无需处理。
 cleanup() {
     local temp_path
 
@@ -199,6 +202,11 @@ cleanup() {
         [[ -n "$temp_path" && -e "$temp_path" ]] || continue
         rm -rf -- "$temp_path"
     done
+    if [[ -n "${lock_held_dir:-}" ]]; then
+        rm -f -- "${lock_held_dir}/pid" 2>/dev/null || true
+        rmdir -- "$lock_held_dir" 2>/dev/null || true
+        lock_held_dir=""
+    fi
     return 0
 }
 
@@ -208,29 +216,78 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 检查指定命令是否可用。
 # 防止两个窗口同时操作互相覆盖：整个脚本只允许一个实例在改系统。
-# 菜单重装会调用子安装器，子进程带 MH_LOCK_HELD=1 继承父进程的锁，不重复抢。
-# flock 不可用时（精简系统）退化为 mkdir 原子锁；锁目录在 /run，重启自动清。
+# 锁放在 root 独占目录 /run/mihomo-scripts（700）：/run/lock 所有人可写，
+# 低权限进程可预埋符号链接，让 root 打开锁文件时截断目标文件，故不用。
+# flock 可用时用描述符 9 持锁；不可用时（精简系统）退化为 mkdir 原子锁，
+# 锁目录内写 pid 文件标明持有者；锁在 /run 下，重启自动清。
+# 继承判断不只看环境变量：flock 模式验证描述符 9 确实指向锁文件，目录锁
+# 模式验证 pid 文件。菜单重装的子安装器借用父进程的锁（不负责删除），
+# 自更新/重装 exec 换进程后同 pid 接管并负责删除；预先导出 MH_LOCK_HELD=1
+# 而没有真实锁的，一律按未持锁处理。
 acquire_lock() {
-    [[ "${MH_LOCK_HELD:-}" == "1" ]] && return 0
-    local lock_file="/run/lock/mihomo-scripts.lock" lock_dir="/run/lock/mihomo-scripts.lock.d"
-    mkdir -p /run/lock 2>/dev/null || true
-    # 先在子 shell 里试开锁文件：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来
-    if command -v flock >/dev/null 2>&1 && (exec 9>"$lock_file") 2>/dev/null; then
-        exec 9>"$lock_file"
-        if ! flock -n 9; then
-            die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+    local lock_home="/run/mihomo-scripts"
+    local lock_file="${lock_home}/lock" lock_dir="${lock_home}/lock.d"
+    local owner_pid=""
+
+    if [[ "${MH_LOCK_HELD:-}" == "1" ]]; then
+        # flock 继承：描述符 9 必须真实存在且指向锁文件
+        if [[ -e /proc/$$/fd/9 ]] \
+            && [[ "$(readlink /proc/$$/fd/9 2>/dev/null)" == "$lock_file" ]]; then
+            return 0
         fi
-    else
-        if ! mkdir "$lock_dir" 2>/dev/null; then
-            die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        # 目录锁继承：pid 与本进程相同是 exec 接管（负责删除），
+        # 与父进程相同是子安装器借用（不删除）；其余情况不认。
+        if [[ "${MH_LOCK_DIR_HELD:-}" == "$lock_dir" && -d "$lock_dir" && ! -L "$lock_dir" ]]; then
+            owner_pid=$(cat "${lock_dir}/pid" 2>/dev/null || true)
+            if [[ "$owner_pid" == "$$" ]]; then
+                lock_held_dir="$lock_dir"
+                return 0
+            fi
+            if [[ -n "$owner_pid" && "$owner_pid" == "$PPID" ]]; then
+                return 0
+            fi
         fi
-        trap 'rmdir /run/lock/mihomo-scripts.lock.d 2>/dev/null' EXIT
+        # 环境变量声称持锁却验不过：按未持锁继续抢，抢不到自然会报错
     fi
+
+    # 锁目录必须 root 独占：已存在但属主不对或是符号链接时拒绝使用
+    if [[ -L "$lock_home" ]] \
+        || { [[ -e "$lock_home" ]] && [[ ! -d "$lock_home" || ! -O "$lock_home" ]]; }; then
+        die "锁目录 ${lock_home} 异常（符号链接或属主非 root），请检查后重试"
+    fi
+    if ! mkdir -p "$lock_home" 2>/dev/null || ! chmod 700 "$lock_home" 2>/dev/null; then
+        die "无法创建锁目录 ${lock_home}，请检查 /run 是否可写"
+    fi
+
+    if command -v flock >/dev/null 2>&1; then
+        if [[ -L "$lock_file" ]] \
+            || { [[ -e "$lock_file" ]] && [[ ! -f "$lock_file" || ! -O "$lock_file" ]]; }; then
+            die "锁文件 ${lock_file} 异常（符号链接或属主非 root），请检查后重试"
+        fi
+        # 先在子 shell 里试开：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来。
+        # 用 >> 追加打开，不截断文件内容。
+        if (exec 9>>"$lock_file") 2>/dev/null; then
+            exec 9>>"$lock_file"
+            if ! flock -n 9; then
+                die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+            fi
+            export MH_LOCK_HELD=1
+            return 0
+        fi
+        # 试开失败（如文件系统只读）退化为目录锁，再失败由下面统一报错
+    fi
+
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+    fi
+    printf '%s\n' "$$" >"${lock_dir}/pid" 2>/dev/null || true
+    lock_held_dir="$lock_dir"
     export MH_LOCK_HELD=1
+    export MH_LOCK_DIR_HELD="$lock_dir"
 }
 
+# 检查指定命令是否可用。
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
 # 是否处于交互终端：curl | bash 等管道场景下为假，
@@ -277,7 +334,7 @@ read_input() { # $1=变量名 $2=提示语
     printf -v "$target_var" '%s' "$input_value"
 }
 
-# YAML 双引号值转义。
+# YAML 双引号值转义（单行字段用：换行/制表压成空格，适合订阅链接与名称）。
 sanitize_yaml() {
     local v="$1"
     v=${v//$'\r'/}
@@ -285,6 +342,23 @@ sanitize_yaml() {
     v=${v//$'\t'/ }
     v=${v//\\/\\\\}
     v=${v//\"/\\\"}
+    printf '%s' "$v"
+}
+
+# YAML 双引号值完整转义（面板密钥用：控制字符写成转义序列，读回时原样还原，
+# 不能像 sanitize_yaml 那样压成空格，否则沿用旧密钥会悄悄改变密钥本身）。
+escape_yaml_dq() {
+    local v="$1"
+    v=${v//\\/\\\\}
+    v=${v//\"/\\\"}
+    v=${v//$'\n'/\\n}
+    v=${v//$'\r'/\\r}
+    v=${v//$'\t'/\\t}
+    v=${v//$'\b'/\\b}
+    v=${v//$'\f'/\\f}
+    v=${v//$'\v'/\\v}
+    v=${v//$'\a'/\\a}
+    v=${v//$'\e'/\\e}
     printf '%s' "$v"
 }
 
@@ -370,7 +444,10 @@ service_do() { # $1=start|stop|restart
             systemctl "$1" mihomo
             ;;
         openrc)
-            rc-service mihomo "$1"
+            # 关闭锁描述符 9：supervise-daemon 的 supervisor 是常驻进程，
+            # 继承了描述符就会一直占着运行锁，脚本退出后也进不来。
+            # systemd 由 init 拉起服务、不继承描述符，无此问题。
+            rc-service mihomo "$1" 9>&-
             ;;
         *)
             log_error "当前 init 系统不受支持"
@@ -388,10 +465,11 @@ service_enable_toggle() { # $1=enable|disable
             systemctl "$1" mihomo >/dev/null 2>&1
             ;;
         openrc)
+            # 同 service_do：不把锁描述符 9 传给 OpenRC 的子进程
             if [[ "$1" == "enable" ]]; then
-                rc-update add mihomo default >/dev/null 2>&1
+                rc-update add mihomo default >/dev/null 2>&1 9>&-
             else
-                rc-update del mihomo >/dev/null 2>&1
+                rc-update del mihomo >/dev/null 2>&1 9>&-
             fi
             ;;
         *)
@@ -1215,25 +1293,62 @@ strip_controller_secret() { # $1=配置文件
 }
 
 # 读取配置中的面板密钥，仅在非空时输出。
+# 按 YAML 引号规则还原：双引号解析转义序列（\" \\ \n 等），单引号把两个
+# 单引号还原为一个；否则沿用旧密钥时 'a"b' 会被读错、写回时写成非法 YAML。
 read_controller_secret() { # $1=配置文件
     local q=$'\x27'
     awk -v q="$q" '
+        function hexval(c) { return index("0123456789abcdef", tolower(c)) - 1 }
         /^secret:[[:space:]]*/ {
             v = $0
             sub(/^secret:[[:space:]]*/, "", v)
             sub(/[[:space:]]+$/, "", v)
             c = substr(v, 1, 1)
-            if (c == "\"" || c == q) {
-                # 带引号：取到配对的结束引号为止，后面的行尾注释丢弃
-                v = substr(v, 2)
-                p = index(v, c)
-                if (p > 0) v = substr(v, 1, p - 1)
+            if (c == "\"") {
+                # 双引号：逐字解析转义，取到未转义的结束引号为止，行尾注释丢弃
+                out = ""; i = 2; n = length(v)
+                while (i <= n) {
+                    ch = substr(v, i, 1)
+                    if (ch == "\"") break
+                    if (ch == "\\" && i < n) {
+                        e = substr(v, i + 1, 1); i += 2
+                        if (e == "n") out = out "\n"
+                        else if (e == "t") out = out "\t"
+                        else if (e == "r") out = out "\r"
+                        else if (e == "b") out = out "\010"
+                        else if (e == "f") out = out "\014"
+                        else if (e == "v") out = out "\013"
+                        else if (e == "a") out = out "\007"
+                        else if (e == "e") out = out "\033"
+                        else if (e == "x" && i + 1 <= n) {
+                            h1 = hexval(substr(v, i, 1)); h2 = hexval(substr(v, i + 1, 1))
+                            if (h1 >= 0 && h2 >= 0) { out = out sprintf("%c", h1 * 16 + h2); i += 2 }
+                            else out = out "x"
+                        }
+                        else out = out e
+                    } else {
+                        out = out ch; i++
+                    }
+                }
+                v = out
+            } else if (c == q) {
+                # 单引号：内部两个单引号表示一个单引号，其余字面
+                out = ""; i = 2; n = length(v)
+                while (i <= n) {
+                    ch = substr(v, i, 1)
+                    if (ch == q) {
+                        if (substr(v, i + 1, 1) == q) { out = out q; i += 2; continue }
+                        break
+                    }
+                    out = out ch; i++
+                }
+                v = out
             } else {
                 # 不带引号：去掉行尾的 " #注释"
                 sub(/[[:space:]]+#.*$/, "", v)
                 if (v ~ /^#/) v = ""
             }
-            if (v != "") print v
+            if (v != "") printf "%s", v
             exit
         }
     ' "$1" 2>/dev/null || true
@@ -1266,7 +1381,9 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
     # 单趟流式处理会先命中 controller 分支而漏掉占位空值，导致出现重复 secret 键。
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    MH_SECRET="$new" awk -v q="$q" '
+    # 写入前按 YAML 双引号规则转义：沿用的旧密钥可能含引号/反斜杠，
+    # 直接拼接会写出非法 YAML，或让实际密钥与显示值不一致。
+    MH_SECRET="$(escape_yaml_dq "$new")" awk -v q="$q" '
         BEGIN { s = ENVIRON["MH_SECRET"] }
         { lines[NR] = $0 }
         END {
@@ -1318,9 +1435,20 @@ controller_parts() {
     addr=$(awk '
         /^[[:space:]]*external-controller:/ {
             sub(/^[[:space:]]*external-controller:[[:space:]]*/, "")
-            gsub(/["'"'"']/, "")
             sub(/[[:space:]]+$/, "")
-            print
+            c = substr($0, 1, 1)
+            if (c == "\"" || c == "\047") {
+                # 带引号：只取引号内内容，行尾注释自然丢弃
+                v = substr($0, 2)
+                p = index(v, c)
+                if (p > 0) v = substr(v, 1, p - 1)
+                print v
+            } else {
+                # 不带引号：去掉行尾的 " #注释"，否则注释会被算进端口
+                sub(/[[:space:]]+#.*$/, "")
+                sub(/[[:space:]]+$/, "")
+                print
+            }
             exit
         }
     ' "$CONFIG_FILE" 2>/dev/null || true)
@@ -1352,6 +1480,8 @@ panel_url() {
             ;;
     esac
 
+    # IPv6 主机在 URL 中必须带方括号，否则拼成 http://::1:9090/ui 打不开
+    [[ "$host" == *:* ]] && host="[${host}]"
     printf 'http://%s:%s/ui' "$host" "$port"
 }
 
@@ -1508,10 +1638,11 @@ config_test() { # $1=配置文件
     return 0
 }
 
-# 回滚配置到备份：失败时给出可手动执行的恢复命令，避免留下"已回滚"的错觉。
+# 回滚配置到备份：走 atomic_install 原子替换，不原地截断正式配置，
+# 中途中断也不会留下半份文件。失败时给出可手动执行的恢复命令。
 rollback_config() { # $1=备份路径
     local bak="$1"
-    if cp -f -- "$bak" "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"; then
+    if atomic_install "$bak" "$CONFIG_FILE" 600; then
         log_warn "已回滚到备份：${bak}"
         return 0
     fi
@@ -1561,14 +1692,19 @@ apply_config() { # $1=备份路径
     log_success "配置已生效，服务运行中"
 }
 
-# 落盘并应用新配置：写入 → 收紧权限 → 校验并重启，失败自动回滚。
+# 落盘并应用新配置：先校验临时新文件，通过后才原子替换正式配置，
+# 再重启服务；校验不过时正式配置从未被动过，不需要回滚。
+# apply_config 内会再校验一次落盘后的文件（幂等），重启失败仍走回滚。
 commit_config() { # $1=新文件 $2=备份路径 $3=描述
     local new="$1" bak="$2" desc="$3"
-    if ! mv -f -- "$new" "$CONFIG_FILE"; then
+    if ! config_test "$new"; then
+        log_error "${desc}失败：新配置未通过校验，现有配置未改动"
+        return 1
+    fi
+    if ! atomic_install "$new" "$CONFIG_FILE" 600; then
         log_error "${desc}失败：无法写入配置"
         return 1
     fi
-    chmod 600 "$CONFIG_FILE" || log_warn "设置配置权限失败：${CONFIG_FILE}"
     if ! apply_config "$bak"; then
         log_error "${desc}失败"
         return 1
@@ -1818,41 +1954,70 @@ modify_provider() {
     # 链接和名称用环境变量传入：awk -v 会再解释一遍反斜杠，把 \" 还原成 "，写出非法 YAML。
     # 只替换订阅块的直接子项：child 记录块内第一行内容的缩进，
     # 更深一层的 url:（如多行写法的 health-check）不动。
+    # 是否改成由 awk 退出码明确报告（3=链接未替换，4=名称未处理），
+    # 不再全文 grep 新链接——别的订阅恰好有相同链接时会误判成功。
+    # 目标块没有 additional-prefix 时插入：有 override: 就插到其下，
+    # 没有就连 override: 一起补在 url 行之后。
+    local rc=0
     MH_URL="$(sanitize_yaml "$url")" MH_NAME="$(sanitize_yaml "$name")" \
     awk -v target="$target" '
         function indent_of(s) { sub(/[^[:space:]].*$/, "", s); return s }
-        BEGIN { in_pp = 0; in_blk = 0; child = ""; url = ENVIRON["MH_URL"]; name = ENVIRON["MH_NAME"] }
-        /^proxy-providers:[[:space:]]*(#.*)?$/ { in_pp = 1; print; next }
-        in_pp && /^[^[:space:]#]/ { in_pp = 0; in_blk = 0 }
-        in_pp {
-            if ($0 ~ /^[[:space:]]+provider_[0-9]+:/) {
-                in_blk = ($1 == target)
-                child = ""
-                print
-                next
+        BEGIN { url = ENVIRON["MH_URL"]; name = ENVIRON["MH_NAME"] }
+        { lines[NR] = $0 }
+        END {
+            in_pp = 0; in_blk = 0; child = ""
+            url_idx = 0; prefix_idx = 0; override_idx = 0
+            for (i = 1; i <= NR; i++) {
+                ln = lines[i]
+                if (ln ~ /^proxy-providers:[[:space:]]*(#.*)?$/) { in_pp = 1; continue }
+                if (in_pp && ln ~ /^[^[:space:]#]/) { in_pp = 0; in_blk = 0 }
+                if (!in_pp) continue
+                if (ln ~ /^[[:space:]]+provider_[0-9]+:/) {
+                    key = ln
+                    sub(/^[[:space:]]+/, "", key)
+                    sub(/[[:space:]].*$/, "", key)
+                    in_blk = (key == target)
+                    child = ""
+                    continue
+                }
+                if (!in_blk) continue
+                if (child == "" && ln !~ /^[[:space:]]*(#.*)?$/) child = indent_of(ln)
+                if (url_idx == 0 && ln ~ /^[[:space:]]+url:/ && indent_of(ln) == child) url_idx = i
+                if (prefix_idx == 0 && ln ~ /^[[:space:]]+additional-prefix:/) prefix_idx = i
+                if (override_idx == 0 && ln ~ /^[[:space:]]+override:/ && indent_of(ln) == child) override_idx = i
             }
-            if (in_blk && child == "" && $0 !~ /^[[:space:]]*(#.*)?$/) {
-                child = indent_of($0)
+            for (i = 1; i <= NR; i++) {
+                if (i == url_idx) {
+                    print child "url: \"" url "\""
+                    if (name != "" && prefix_idx == 0 && override_idx == 0) {
+                        print child "override:"
+                        print child "  additional-prefix: \"[" name "]\""
+                    }
+                    continue
+                }
+                if (name != "" && i == prefix_idx) {
+                    print indent_of(lines[i]) "additional-prefix: \"[" name "]\""
+                    continue
+                }
+                print lines[i]
+                if (name != "" && prefix_idx == 0 && i == override_idx) {
+                    print indent_of(lines[i]) "  additional-prefix: \"[" name "]\""
+                }
             }
-            if (in_blk && $0 ~ /^[[:space:]]+url:/ && indent_of($0) == child) {
-                print child "url: \"" url "\""
-                next
-            }
-            if (name != "" && in_blk && $0 ~ /^[[:space:]]+additional-prefix:/) {
-                print indent_of($0) "additional-prefix: \"[" name "]\""
-                next
-            }
+            if (url_idx == 0) exit 3
+            if (name != "" && prefix_idx == 0 && override_idx == 0 && url_idx == 0) exit 4
         }
-        { print }
-    ' "$CONFIG_FILE" >"$tmp"
+    ' "$CONFIG_FILE" >"$tmp" || rc=$?
 
     if ! grep -Eq "^[[:space:]]+${target}[[:space:]]*$" "$tmp"; then
         log_error "写入失败：目标订阅在结果中丢失，已中止（原配置未改动）"
         return 1
     fi
-    # 链接没被替换说明该 provider 的 url 行格式与预期不同，此时不能报成功
-    if ! grep -Fq "url: \"$(sanitize_yaml "$url")\"" "$tmp"; then
-        log_error "写入失败：未能替换订阅链接，已中止（原配置未改动）"
+    if (( rc == 3 )); then
+        log_error "写入失败：未能替换订阅链接（该订阅的 url 行格式与预期不同），已中止（原配置未改动）"
+        return 1
+    elif (( rc != 0 )); then
+        log_error "写入失败：未能更新订阅名称，已中止（原配置未改动）"
         return 1
     fi
 
@@ -2117,48 +2282,92 @@ manage_secret() {
     esac
 }
 
-# 安装/更新管理面板：与安装流程共用 install_webui，重装即更新（幂等）
-
-# 面板交互菜单：状态与地址一览，可触发安装/更新。
-
-# 面板访问地址三行展示：本机 / 内网 / 公网提示。
-# （借鉴 nelvko/clashctl 的 clashui：公网能否访问取决于放线与鉴权，脚本只提示不代决）
-
 # 下载并安装管理面板（zashboard），失败只告警不影响内核。
+# 压缩包来自网络：解压前先查条目清单，拒绝绝对路径、.. 与符号链接条目，
+# 避免把指向系统目录的链接当面板装上、或解压时顺着链接写到外面；
+# 新面板先暂存校验，成功后才与旧目录交换，失败时旧面板保持可用。
 install_webui() {
     local zip="${ROOT_DIR}/gh-pages.zip"
     local tmpdir="${ROOT_DIR}/.webui-tmp"
+    local stage="${ROOT_DIR}/.ui-new" old_ui="${ROOT_DIR}/.ui-old"
     local -a dirs=()
+    local listing entry
 
     log_info "开始下载管理面板..."
     download_file "$WEBUI_URL" "$zip" "管理面板" probe_asset || return 1
 
+    # 条目清单：-Z1 列文件名查路径穿越，-Z -l 的权限列查符号链接（l 开头）。
+    # 旧版 unzip 不支持 -Z 时退回 -l 解析；清单取不到就拒绝安装，不盲目解压。
+    if ! listing=$(unzip -Z1 "$zip" 2>/dev/null); then
+        listing=$(unzip -l "$zip" 2>/dev/null | awk 'NR > 3 && NF >= 4 { print $4 }') || listing=""
+    fi
+    if [[ -z "$listing" ]]; then
+        rm -f -- "$zip"
+        log_error "面板压缩包无法读取条目清单，已放弃安装"
+        return 1
+    fi
+    while IFS= read -r entry; do
+        case "$entry" in
+            /*|../*|*/../*|*/..)
+                rm -f -- "$zip"
+                log_error "面板压缩包含不安全路径条目：${entry}，已放弃安装"
+                return 1
+                ;;
+        esac
+    done <<<"$listing"
+    if unzip -Z -l "$zip" 2>/dev/null | grep -q '^l'; then
+        rm -f -- "$zip"
+        log_error "面板压缩包含符号链接条目，已放弃安装"
+        return 1
+    fi
+
     rm -rf -- "$tmpdir"
     if ! unzip -oq "$zip" -d "$tmpdir"; then
         rm -f -- "$zip"
+        rm -rf -- "$tmpdir"
         log_error "面板压缩包解压失败"
         return 1
     fi
     rm -f -- "$zip"
 
+    # 解压后再兜底查一遍符号链接（清单解析漏掉时仍能拦住）
+    if [[ -n "$(find "$tmpdir" -type l -print -quit 2>/dev/null)" ]]; then
+        rm -rf -- "$tmpdir"
+        log_error "面板压缩包含符号链接，已放弃安装"
+        return 1
+    fi
+
     shopt -s nullglob
     dirs=("${tmpdir}"/*-gh-pages)
     shopt -u nullglob
 
-    if (( ${#dirs[@]} == 0 )); then
+    if (( ${#dirs[@]} == 0 )) || [[ ! -d "${dirs[0]}" || -L "${dirs[0]}" \
+        || ! -f "${dirs[0]}/index.html" ]]; then
         rm -rf -- "$tmpdir"
-        log_error "面板压缩包结构异常，未找到 gh-pages 目录"
+        log_error "面板压缩包结构异常，未找到含 index.html 的 gh-pages 目录"
         return 1
     fi
 
-    rm -rf -- "${ROOT_DIR}/ui"
-    if ! mv -f -- "${dirs[0]}" "${ROOT_DIR}/ui"; then
-        rm -rf -- "$tmpdir"
-        log_error "面板目录安装失败"
+    # 先暂存新目录并设好权限，全部成功后才交换，旧面板最后才删
+    rm -rf -- "$stage" "$old_ui"
+    if ! mv -f -- "${dirs[0]}" "$stage"; then
+        rm -rf -- "$tmpdir" "$stage"
+        log_error "面板目录安装失败（旧面板未改动）"
         return 1
     fi
     rm -rf -- "$tmpdir"
-    chmod -R a+rX "${ROOT_DIR}/ui"
+    chmod -R a+rX "$stage"
+    if [[ -e "${ROOT_DIR}/ui" ]]; then
+        mv -f -- "${ROOT_DIR}/ui" "$old_ui" || { rm -rf -- "$stage"; log_error "面板目录安装失败（旧面板未改动）"; return 1; }
+    fi
+    if ! mv -f -- "$stage" "${ROOT_DIR}/ui"; then
+        # 交换失败：把旧面板搬回来
+        [[ -e "$old_ui" ]] && mv -f -- "$old_ui" "${ROOT_DIR}/ui" 2>/dev/null || true
+        rm -rf -- "$stage"
+        log_error "面板目录安装失败（已恢复旧面板）"
+        return 1
+    fi
+    rm -rf -- "$old_ui"
     log_success "管理面板已安装"
 }
 
@@ -2426,6 +2635,30 @@ download_and_install() { # $1=alpha|stable $2=已查到的版本号（可选）
     log_success "更新完成，当前版本：${version}（$(channel_name "$channel")）"
 }
 
+# 判断内核更新方向，输出 same / upgrade / block / unknown / different 之一。
+# 参数：$1=当前版本 $2=远端版本 $3=通道。
+# 正式版先去掉前导 v 与 +构建号再按 SemVer 比较；任一版本无法解析输出
+# unknown，调用方必须中止——不能按"版本不同"放行，否则镜像缓存旧版本时
+# 防降级会被一个格式差异绕过。alpha 是提交哈希无法排序，输出 different。
+version_update_decision() { # $1=当前 $2=远端 $3=通道
+    local cur="$1" lat="$2" ch="$3"
+    if [[ "$ch" == "alpha" ]]; then
+        [[ "$cur" == "$lat" ]] && printf 'same' || printf 'different'
+        return 0
+    fi
+    cur="${cur#v}"; cur="${cur%%+*}"
+    lat="${lat#v}"; lat="${lat%%+*}"
+    if ! is_semver "$cur" || ! is_semver "$lat"; then
+        printf 'unknown'
+        return 0
+    fi
+    case "$(compare_semver "$lat" "$cur")" in
+        1)  printf 'upgrade' ;;
+        0)  printf 'same' ;;
+        *)  printf 'block' ;;
+    esac
+}
+
 # 检查并更新 mihomo 内核。
 update_mihomo() {
     check_installation || return 1
@@ -2451,22 +2684,29 @@ update_mihomo() {
         latest=$(fetch_latest_version) || { log_error "获取最新版本失败，请检查网络"; return 1; }
     fi
 
-    if [[ "$current" == "$latest" ]]; then
-        log_info "当前已是最新版本，无需更新"
-        return 0
-    fi
-
-    # 正式版按版本号判断方向：远端更旧（缓存/镜像延迟）时阻止降级。
-    # alpha 是提交哈希、无法排序，只能提示"版本不同"。
-    if [[ "$channel" == "stable" ]] && is_semver "$current" && is_semver "$latest"; then
-        if [[ "$(compare_semver "$latest" "$current")" != "1" ]]; then
+    # 按版本号判断方向：远端更旧（缓存/镜像延迟）时阻止降级；
+    # 正式版版本无法解析时中止，不按"版本不同"放行。
+    case "$(version_update_decision "$current" "$latest" "$channel")" in
+        same)
+            log_info "当前已是最新版本，无需更新"
+            return 0
+            ;;
+        block)
             log_warn "远端版本 ${latest} 不比当前 ${current} 新，已阻止降级"
             return 0
-        fi
-        log_info "检测到新版本：${latest}（当前 ${current}）"
-    else
-        log_info "检测到不同版本：${latest}（当前 ${current}）"
-    fi
+            ;;
+        unknown)
+            log_error "版本号无法解析（当前 ${current}，远端 ${latest}），已中止更新"
+            log_info "请检查版本记录 ${VERSION_FILE} 是否为三段式版本号（如 1.19.35），修复后重试"
+            return 1
+            ;;
+        upgrade)
+            log_info "检测到新版本：${latest}（当前 ${current}）"
+            ;;
+        *)
+            log_info "检测到不同版本：${latest}（当前 ${current}）"
+            ;;
+    esac
     if ! confirm "是否升级到该版本？(y/N):" "n"; then
         log_warn "已取消升级"
         return 0
@@ -2514,6 +2754,59 @@ switch_version() {
     esac
 }
 
+# 判断 mihomo 内核进程是否还在运行。返回：0=在运行 1=不在 2=无法判断。
+# 先看 /proc/*/exe 的真实可执行文件路径：相对路径、符号链接启动都逃不掉，
+# 二进制已被替换的旧进程（exe 带 " (deleted)" 后缀）也算在运行。
+# /proc 不可用时退回 pgrep；两者都没有返回 2，调用方按保守原则中止。
+mihomo_process_running() {
+    local d exe
+    if [[ -d /proc ]]; then
+        for d in /proc/[0-9]*; do
+            exe=$(readlink "${d}/exe" 2>/dev/null) || continue
+            if [[ "$exe" == "$BIN_FILE" || "$exe" == "${BIN_FILE} (deleted)" ]]; then
+                return 0
+            fi
+        done
+        return 1
+    fi
+    if command_exists pgrep; then
+        pgrep -f "^${BIN_FILE}( |$)" >/dev/null 2>&1
+        return $?
+    fi
+    return 2
+}
+
+# 清理旧版 sysctl 文件中本脚本写入的两行转发设置，其他内容保留；
+# 过滤后为空则删文件。返回 0 表示处理完成，1 表示失败。
+# 注意 grep 退出码：0=还有剩余行，1=过滤后为空（文件只有那两行，
+# 老用户最常见），>=2=读取出错。把 1 当失败会跳过整个清理还报成功。
+clean_legacy_sysctl() { # $1=旧文件路径
+    local legacy="$1" tmp rc=0
+    [[ -f "$legacy" ]] || return 0
+    tmp=$(mktemp) || return 1
+    tmp_files+=("$tmp")
+    grep -Ev '^[[:space:]]*net\.(ipv4\.ip_forward|ipv6\.conf\.all\.forwarding)[[:space:]]*=[[:space:]]*1[[:space:]]*(#.*)?$' \
+        "$legacy" >"$tmp" 2>/dev/null || rc=$?
+    if (( rc > 1 )); then
+        log_error "读取 ${legacy} 失败，未清理其中的转发设置"
+        return 1
+    fi
+    if [[ -s "$tmp" ]]; then
+        if cat "$tmp" >"$legacy" 2>/dev/null; then
+            log_warn "已从 ${legacy} 移除本脚本写入的转发设置，文件内其他内容已保留"
+            return 0
+        fi
+        log_error "写回 ${legacy} 失败"
+        return 1
+    fi
+    if rm -f -- "$legacy"; then
+        log_warn "已移除 ${legacy}（如需保留 IP 转发请自行恢复）"
+        return 0
+    fi
+    log_error "删除 ${legacy} 失败"
+    return 1
+}
+
 # 卸载 mihomo 及其服务、面板与管理脚本。
 uninstall_mihomo() {
     # 卸载不依赖安装完整性：二进制丢失或安装中断后仍需能够清理残留
@@ -2535,22 +2828,54 @@ uninstall_mihomo() {
         keep_config="y"
     fi
 
-    local failures=0
+    # 先保留订阅配置、再动服务：复制或设权限失败时什么都没动过，
+    # 不会留下"服务已停、单元已删、配置却没保留"的半卸载状态。
+    # 保留文件落在 ROOT_DIR 同级，不随 rm -rf 丢失。
+    if [[ "$keep_config" == "y" ]]; then
+        keep_path="$(dirname "$ROOT_DIR")/mihomo-config.yaml.bak"
+        if ! cp -f -- "$CONFIG_FILE" "$keep_path" 2>/dev/null || ! chmod 600 "$keep_path" 2>/dev/null; then
+            log_error "订阅配置保留失败，已中止卸载（服务与原配置均未改动）"
+            log_info "请检查磁盘空间与 ${keep_path} 是否可写，处理后再卸载"
+            return 1
+        fi
+        log_info "订阅配置已保留：${keep_path}（含面板密钥，注意保密）"
+    fi
+
+    local failures=0 proc_rc=0
     if [[ "$init_sys" == "unknown" ]]; then
-        # 识别不到 init 时停不了服务；若还有手动跑着的进程，先中止，避免删了文件进程还在转发
-        if pgrep -f "^${BIN_FILE}( |$)" >/dev/null 2>&1; then
+        # 识别不到 init 时停不了服务；若还有手动跑着的进程，先中止，
+        # 避免删了文件进程还在转发。判断不了（无 /proc 又无 pgrep）同样中止。
+        mihomo_process_running || proc_rc=$?
+        if (( proc_rc == 0 )); then
             log_error "检测到 mihomo 进程仍在运行，且无法识别 init 系统来停止它"
             log_info "请先手动停止该进程，再重新卸载"
+            return 1
+        elif (( proc_rc == 2 )); then
+            log_error "无法判断 mihomo 进程是否在运行（缺少 /proc 与 pgrep），已中止卸载"
+            log_info "请确认进程已停止后，再重新卸载"
             return 1
         fi
         log_warn "未识别 init 系统，跳过服务停止与自启处理"
     else
         log_info "正在停止服务..."
-        # 服务单元不存在时 stop 也返回非 0，只有停完还在运行才算失败
-        if ! service_do stop >/dev/null 2>&1; then
-            if service_is_active; then
-                failures=$((failures + 1))
-            fi
+        service_do stop >/dev/null 2>&1 || true
+        # 停完确认进程真的消失（最多等 5 秒）：进程还在就中止，
+        # 不能带着运行中的进程删二进制和配置。
+        local waited=0
+        while (( waited < 5 )); do
+            proc_rc=0
+            mihomo_process_running || proc_rc=$?
+            (( proc_rc == 1 )) && break
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if (( proc_rc == 0 )); then
+            log_error "mihomo 进程仍在运行，已中止卸载（文件未删除）"
+            log_info "请手动停止服务后重试：$(log_view_cmd)"
+            return 1
+        elif (( proc_rc == 2 )) && service_is_active; then
+            log_error "服务仍处于运行状态，已中止卸载（文件未删除）"
+            return 1
         fi
         service_enable_toggle disable >/dev/null 2>&1 || true
     fi
@@ -2564,17 +2889,6 @@ uninstall_mihomo() {
     rm -f -- "$LEGACY_LOG_FILE" "$LEGACY_INSTALL_LOG" || true
     rm -f -- "$SERVICE_SYSTEMD" || failures=$((failures + 1))
     rm -f -- "$SERVICE_OPENRC" || failures=$((failures + 1))
-    # 保留订阅配置：落在 ROOT_DIR 同级，不随 rm -rf 丢失。
-    # 用户明确选了保留，复制或设权限失败就中止卸载，绝不带着"已保留"的错觉删原配置。
-    if [[ "$keep_config" == "y" ]]; then
-        keep_path="$(dirname "$ROOT_DIR")/mihomo-config.yaml.bak"
-        if ! cp -f -- "$CONFIG_FILE" "$keep_path" 2>/dev/null || ! chmod 600 "$keep_path" 2>/dev/null; then
-            log_error "订阅配置保留失败，已中止卸载（原配置未动）"
-            log_info "请检查磁盘空间与 ${keep_path} 是否可写，处理后再卸载"
-            return 1
-        fi
-        log_info "订阅配置已保留：${keep_path}（含面板密钥，注意保密）"
-    fi
     # 防误删护栏：只删除至少两层的绝对路径。ROOT_DIR 目前是常量 /root/mihomo，
     # 若将来改为可配置，这道判断能挡住 /、/root、/usr 这类顶层目录
     if [[ "$ROOT_DIR" == /*/* ]]; then
@@ -2591,21 +2905,9 @@ uninstall_mihomo() {
         rm -f -- "$SYSCTL_FILE" || failures=$((failures + 1))
         log_warn "已移除 ${SYSCTL_FILE}（如需保留 IP 转发请自行恢复）"
     fi
-    # 旧版写的是通用名 99-ip-forward.conf，可能混有用户自己的设置：只删本脚本写入的两行，
-    # 文件空了才删文件；还有其他内容就保留并提醒。
-    if [[ -f "$SYSCTL_FILE_LEGACY" ]]; then
-        local legacy_tmp
-        legacy_tmp=$(mktemp) && tmp_files+=("$legacy_tmp")
-        if [[ -n "${legacy_tmp:-}" ]] && grep -Ev '^[[:space:]]*net\.(ipv4\.ip_forward|ipv6\.conf\.all\.forwarding)[[:space:]]*=[[:space:]]*1[[:space:]]*$' "$SYSCTL_FILE_LEGACY" >"$legacy_tmp" 2>/dev/null; then
-            if [[ -s "$legacy_tmp" ]]; then
-                cat "$legacy_tmp" >"$SYSCTL_FILE_LEGACY" 2>/dev/null || failures=$((failures + 1))
-                log_warn "已从 ${SYSCTL_FILE_LEGACY} 移除本脚本写入的转发设置，文件内其他内容已保留"
-            else
-                rm -f -- "$SYSCTL_FILE_LEGACY" || failures=$((failures + 1))
-                log_warn "已移除 ${SYSCTL_FILE_LEGACY}（如需保留 IP 转发请自行恢复）"
-            fi
-        fi
-    fi
+    # 旧版写的是通用名 99-ip-forward.conf，可能混有用户自己的设置：
+    # 只删本脚本写入的两行，文件空了才删文件；还有其他内容就保留并提醒。
+    clean_legacy_sysctl "$SYSCTL_FILE_LEGACY" || failures=$((failures + 1))
     if [[ "$init_sys" == "systemd" ]]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi
@@ -2908,7 +3210,12 @@ update_shell() {
 
     # exec 不会触发 EXIT Trap，先手动回收本次创建的临时目录，避免遗留。
     # Trap 本身不解除：万一 exec 失败，接下来退出时仍能正常收尾。
+    # 目录锁不在此处释放：exec 后同 pid 的新进程会接管并负责删除；
+    # 若 exec 失败，本进程退出时仍由 cleanup 按原路径清理。
+    local held_dir="$lock_held_dir"
+    lock_held_dir=""
     cleanup
+    lock_held_dir="$held_dir"
 
     # execfail 让 exec 失败时返回而不是直接退出，便于提示后保留当前进程可用。
     shopt -s execfail
