@@ -26,7 +26,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/mai
 |---|---|
 | 一键安装 | 自动识别发行版与架构、补齐依赖、下载内核、写入 systemd / OpenRC 服务、生成订阅配置与 zashboard 面板 |
 | 开箱可用 | 默认 TUN + fake-ip DNS + mrs 规则集分流，国内域名与节点域名分别解析，装完只差一条机场订阅 |
-| 交互式管理 | `mihomo` 命令进入菜单，覆盖重装、内核更新、卸载、启停、开机自启、内核通道切换、配置管理、日志、脚本更新 |
+| 交互式管理 | `mihomo` 命令进入菜单，覆盖重装、内核更新、卸载、启停、开机自启、内核通道切换、配置管理、脚本更新 |
 | 内核双通道 | mihomo 内核可选 `stable` 正式版与 `alpha` 测试版，与脚本发布来源无关 |
 | 国内可用 | 网络受限时自动改用镜像与备用地址，仍能取回脚本与内核 |
 
@@ -99,7 +99,7 @@ apk add --no-cache bash curl
 
 ### 安装器自动安装的依赖
 
-`unzip`、`gzip`、`jq`、`ca-certificates`、`iptables`，并按需补 `tzdata`（openSUSE 包名为 `timezone`）与 `iproute2`（仅当自带 `ip` 不支持 `-o` 输出时）。
+`unzip`、`gzip`、`jq`、`ca-certificates`，并按需补 `tzdata`（openSUSE 包名为 `timezone`）与 `iproute2`（仅当自带 `ip` 不支持 `-o` 输出时）。
 
 未识别包管理器时会跳过这一步并给出提示，需要自行确认 `curl` 或 `wget`、`unzip`、`gzip`、`jq`、`iproute2` 均已就绪。
 

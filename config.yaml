@@ -20,7 +20,8 @@ tcp-concurrent: true
 external-ui: ui
 # 面板密钥由安装脚本在本地生成并注入
 external-controller: 0.0.0.0:9090
-external-ui-url: "https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
+# 面板下载地址只在脚本的 WEBUI_URL 一处维护（安装/重装时由脚本下载，含镜像兜底），
+# 这里不写 external-ui-url，避免两处地址不一致时内核与脚本各下各的。
 
 find-process-mode: "strict"
 
@@ -127,6 +128,9 @@ proxy-groups:
     type: select
     proxies: [默认,香港,台湾,日本,新加坡,美国,其它地区,全部节点,自动选择,直连]
 
+  # 地区分组的 filter 与下面「其它地区」的排除规则是同一套正则的两份写法：
+  # YAML 锚点只能整段引用、不能把多段正则拼成一条，无法合并维护。
+  # 改任一地区规则时，必须同步改「其它地区」里对应的那一段。
   - name: 香港
     type: select
     include-all: true

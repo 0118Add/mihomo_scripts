@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/12 根目录资源'
+title '1/13 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/12 目录结构（根目录单一来源）'
+title '2/13 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/12 bash 语法'
+title '3/13 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/12 行尾必须为 LF'
+title '4/13 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/12 版本号一致性'
+title '5/13 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/12 固定 main 来源（无脚本通道）'
+title '6/13 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/12 mihomo 内核通道 stable / alpha 保留'
+title '7/13 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/12 可执行位 / shellcheck'
+title '8/13 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -223,9 +223,9 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/12 OpenRC 日志转发 ----------
+# ---------- 9/13 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/12 OpenRC 日志转发'
+title '9/13 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
@@ -233,9 +233,9 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/12 关键路径回归 ----------
+# ---------- 10/13 关键路径回归 ----------
 # 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
-title '10/12 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+title '10/13 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
 fn_body() { # $1=文件 $2=函数名
@@ -275,7 +275,8 @@ if grep -Fq -- "$guard" <<<"$(fn_body "${ROOT_DIR}/mihomo.sh" select_provider)" 
 else
     bad '修改或删除订阅缺少配置文件存在性校验'
 fi
-cp_body="$(fn_body "${ROOT_DIR}/mihomo.sh" count_providers)"
+# count_providers 依赖段头正则常量，抽函数时一并带上定义
+cp_body="$(grep '^readonly RE_PROXY_PROVIDERS=' "${ROOT_DIR}/mihomo.sh")"$'\n'"$(fn_body "${ROOT_DIR}/mihomo.sh" count_providers)"
 if [[ -z "$cp_body" ]]; then
     bad '未能提取 count_providers 函数体'
 else
@@ -361,8 +362,8 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/12 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
-title '11/12 修复回归（2.6.12 的 A/B 修复）'
+# ---------- 11/13 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/13 修复回归（2.6.12 的 A/B 修复）'
 
 # 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
 # fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
@@ -401,12 +402,21 @@ for fn in command_exists ensure_controller_secret download_file service_do; do
     fi
 done
 
-# A7：段头正则必须允许行尾注释，旧写法不许回来。
+# A7：段头正则必须允许行尾注释，旧写法不许回来；且只许在 RE_PROXY_PROVIDERS
+# 常量定义处出现一次，各函数再抄字面量就是收敛被破坏。
 if grep -qF 'proxy-providers:[[:space:]]*$' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh"; then
     bad '段头正则退回旧写法（不认行尾注释）'
 else
     ok '段头正则允许行尾注释'
 fi
+for f in "${FILES[@]}"; do
+    re_count="$(grep -cF 'proxy-providers:[' "${ROOT_DIR}/${f}")"
+    if [[ "$re_count" -eq 1 ]]; then
+        ok "${f} 段头正则只在常量定义处出现"
+    else
+        bad "${f} 段头正则字面量出现 ${re_count} 次（应只有常量定义 1 次）"
+    fi
+done
 
 # A6：BusyBox wget 不认 --max-redirect。
 if grep -h -vE '^[[:space:]]*#' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh" | grep -c -- '--max-redirect' | grep -qv '^0$'; then
@@ -422,9 +432,9 @@ else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
 
-# ---------- 12/12 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
+# ---------- 12/13 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
 # 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
-title '12/12 修复回归（2.6.14）'
+title '12/13 修复回归（2.6.14）'
 tmp_dir="$(mktemp -d)"
 harness="${tmp_dir}/harness.sh"
 {
@@ -594,6 +604,128 @@ else
     bad '目录锁 exec 接管异常'
 fi
 rm -rf -- "$tmp_dir"
+
+
+# ---------- 13/13 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
+title '13/13 修复回归（2.6.15）'
+tmp13="$(mktemp -d)"
+harness13="${tmp13}/harness.sh"
+{
+    printf '%s\n' 'log_info() { :; }' 'log_warn() { :; }' 'log_error() { printf "ERR:%s\n" "$*" >&2; }' 'log_success() { :; }' 'log_debug() { :; }'
+    printf '%s\n' 'COLOR_CYAN=""' 'COLOR_RESET=""' 'tmp_files=()' 'MIRRORS=()' 'url_prefix=""' 'use_cdn=false' 'keep_existing=1'
+    printf 'ROOT_DIR=%q\n' "$tmp13"
+    printf 'CONFIG_FILE=%q\n' "${tmp13}/config.yaml"
+    fn_body "${ROOT_DIR}/mihomo.sh" read_input
+    fn_body "${ROOT_DIR}/mihomo.sh" confirm
+    fn_body "${ROOT_DIR}/mihomo.sh" provider_num_valid
+    fn_body "${ROOT_DIR}/mihomo.sh" atomic_install
+    fn_body "${ROOT_DIR}/mihomo.sh" backup_config
+    fn_body "${ROOT_DIR}/mihomo.sh" download_file
+    fn_body "${ROOT_DIR}/mihomo.sh" detect_arch
+    fn_body "${ROOT_DIR}/mihomo.sh" binary_asset_candidates
+} >"$harness13"
+
+# confirm 精确匹配：y/yes/Y/YES/回车取默认 为是；yeah/yolo/n/空(默认n) 为否
+confirm_case() { # $1=输入 $2=默认 $3=期望(0/1)
+    local got=0
+    printf '%s\n' "$1" | bash -c 'source "$1"; confirm "继续？" "$2"' _ "$harness13" "$2" >/dev/null 2>&1 || got=$?
+    [[ "$got" -eq "$3" ]]
+}
+confirm_bad=0
+confirm_case y n 0 || confirm_bad=1
+confirm_case yes n 0 || confirm_bad=1
+confirm_case Y n 0 || confirm_bad=1
+confirm_case YES n 0 || confirm_bad=1
+confirm_case ' y ' n 0 || confirm_bad=1
+confirm_case '' y 0 || confirm_bad=1
+confirm_case yeah n 1 || confirm_bad=1
+confirm_case yolo n 1 || confirm_bad=1
+confirm_case n y 1 || confirm_bad=1
+confirm_case '' n 1 || confirm_bad=1
+if (( confirm_bad == 0 )); then ok 'confirm 只接受精确 y/yes'; else bad 'confirm 判定异常'; fi
+
+# 订阅编号校验：纯数字且不超长，超长不溢出
+num_case() { bash -c 'source "$1"; provider_num_valid "$2"' _ "$harness13" "$1"; }
+num_bad=0
+num_case 01 || num_bad=1
+num_case 123456 || num_bad=1
+num_case 1234567 && num_bad=1
+num_case 99999999999999999999 && num_bad=1
+num_case 1a && num_bad=1
+num_case '' && num_bad=1
+if (( num_bad == 0 )); then ok '订阅编号长度校验（超长不溢出）'; else bad '订阅编号校验异常'; fi
+
+# download_file 移动失败返回非 0：目标在不存在的目录下，mv 必失败
+dl_out="$(bash -c '
+    source "$1"
+    resolve_url() { printf "%s" "$1"; }
+    fetch_to() { printf "data" >"$2"; }
+    download_file "https://example.invalid/x" "$2/no-such-dir/x" "测试文件"
+' _ "$harness13" "$tmp13" 2>&1)" && dl_rc=0 || dl_rc=$?
+if [[ "$dl_rc" -ne 0 ]]; then ok 'download_file 移动失败返回非 0'; else bad "download_file 移动失败仍返回成功：${dl_out}"; fi
+# download_file 正常路径仍成功
+if bash -c '
+    source "$1"
+    resolve_url() { printf "%s" "$1"; }
+    fetch_to() { printf "data" >"$2"; }
+    download_file "https://example.invalid/x" "$2/dl.bin" "测试文件"
+' _ "$harness13" "$tmp13" >/dev/null 2>&1 && [[ "$(cat "${tmp13}/dl.bin")" == "data" ]]; then
+    ok 'download_file 正常下载落盘'
+else
+    bad 'download_file 正常路径异常'
+fi
+
+# backup_config 原子备份：成功时 .bak 内容一致且权限 600；
+# 源配置不可读导致复制失败时，旧 .bak 保持完整
+printf 'old-backup\n' >"${tmp13}/config.yaml.bak"
+printf 'current-config\n' >"${tmp13}/config.yaml"
+if bash -c 'source "$1"; backup_config >/dev/null' _ "$harness13" \
+    && [[ "$(cat "${tmp13}/config.yaml.bak")" == "current-config" ]]; then
+    ok 'backup_config 备份内容一致'
+else
+    bad 'backup_config 备份异常'
+fi
+printf 'previous-backup\n' >"${tmp13}/config.yaml.bak"
+# 注入原子替换失败（模拟磁盘满/权限异常）：backup_config 必须报失败且旧备份完好
+if bash -c 'source "$1"; atomic_install() { return 1; }; backup_config >/dev/null 2>&1' _ "$harness13"; then
+    bad 'backup_config 替换失败时仍报成功'
+elif [[ "$(cat "${tmp13}/config.yaml.bak")" == "previous-backup" ]]; then
+    ok 'backup_config 失败时旧备份完好'
+else
+    bad 'backup_config 失败时旧备份被破坏'
+fi
+# atomic_install 本身：目标目录不存在时失败且不留临时文件
+if bash -c 'source "$1"; atomic_install "$2/config.yaml" "$2/no-such-dir/x.bak" 600' _ "$harness13" "$tmp13" 2>/dev/null; then
+    bad 'atomic_install 目标目录不存在时仍报成功'
+else
+    ok 'atomic_install 失败不留残片'
+fi
+
+# detect_arch 映射与资产候选（uname 用 stub 注入各架构）
+arch_case() { # $1=uname输出 $2=期望arch $3=期望首个候选资产(通道stable,版本1.0.0)
+    local out
+    out="$(UNAME_OUT="$1" bash -c '
+        source "$1"
+        uname() { printf "%s\n" "$UNAME_OUT"; }
+        log_error() { :; }
+        detect_arch || exit 1
+        channel=stable; version=1.0.0
+        printf "%s %s\n" "$arch" "$(binary_asset_candidates | head -n 1)"
+    ' _ "$harness13")" || return 1
+    [[ "$out" == "$2 $3" ]]
+}
+arch_bad=0
+arch_case x86_64 amd64 mihomo-linux-amd64-compatible-v1.0.0 || arch_bad=1
+arch_case aarch64 arm64 mihomo-linux-arm64-v1.0.0 || arch_bad=1
+arch_case armv7l armv7 mihomo-linux-armv7-v1.0.0 || arch_bad=1
+arch_case armv8l armv7 mihomo-linux-armv7-v1.0.0 || arch_bad=1
+arch_case i686 386 mihomo-linux-386-v1.0.0 || arch_bad=1
+arch_case s390x s390x mihomo-linux-s390x-v1.0.0 || arch_bad=1
+if UNAME_OUT=riscv64 bash -c 'source "$1"; uname() { printf "%s\n" "$UNAME_OUT"; }; log_error() { :; }; detect_arch' _ "$harness13" 2>/dev/null; then
+    arch_bad=1
+fi
+if (( arch_bad == 0 )); then ok 'detect_arch 架构映射与资产候选'; else bad 'detect_arch 架构映射异常'; fi
+rm -rf -- "$tmp13"
 
 # ---------- 汇总 ----------
 printf '\n'

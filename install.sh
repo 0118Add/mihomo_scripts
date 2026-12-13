@@ -5,7 +5,7 @@
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.14
+# ver    : 2.6.15
 # --------------------------------------------------
 
 # 与 mihomo.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.14"
+readonly SCRIPT_VERSION="2.6.15"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -68,6 +68,9 @@ readonly MIHOMO_VERSION_URL="${MIHOMO_RELEASE}/Prerelease-Alpha/version.txt"
 readonly MIHOMO_API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
 readonly MIHOMO_API_TAGS="https://api.github.com/repos/MetaCubeX/mihomo/releases/tags"
 readonly WEBUI_URL="https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
+# proxy-providers 段头正则的唯一定义：允许行尾注释。grep 直接用，awk 经 -v re_pp 传入，
+# 改段头判定规则只改这一处，不要在各函数里再抄一份字面量。
+readonly RE_PROXY_PROVIDERS='^proxy-providers:[[:space:]]*(#.*)?$'
 
 readonly MIRRORS=("https://gh-proxy.com" "https://github.boki.moe")
 # 探测顺序以 GitHub 自身可达性为准，Google 仅作通用连通性兜底。
@@ -83,7 +86,6 @@ init_sys=""
 arch=""
 arch_raw=""
 version=""
-version_hint=""        # 调用方已查到的版本号；fetch_mihomo_binary 用完即清，避免重复查询
 channel=""             # 空=未指定（交互询问，默认 stable）；stable=正式版 / alpha=测试版（内核通道）
 ipv4=""
 use_cdn=false
@@ -392,12 +394,17 @@ read_input() { # $1=变量名 $2=提示语
     printf -v "$target_var" '%s' "$input_value"
 }
 
-# 是/否确认，默认值由 $2 决定（y 或 n）
+# 交互确认：回车取默认值；只有精确的 y/yes（大小写不敏感）为是，
+# yeah、yolo 这类以 y 开头的输入一律为否，避免误触危险操作。
 confirm() { # $1=提示语 $2=默认值
-    local prompt="$1" def="${2:-n}" ans=""
-    read_input ans "${COLOR_CYAN}${prompt}${COLOR_RESET} "
-    ans=${ans:-$def}
-    [[ "$ans" =~ ^[Yy] ]]
+    local prompt="$1" default_answer="${2:-n}" answer=""
+    read_input answer "${COLOR_CYAN}${prompt}${COLOR_RESET} "
+    answer=${answer:-$default_answer}
+    answer=${answer//[[:space:]]/}
+    case "${answer,,}" in
+        y|yes) return 0 ;;
+        *)     return 1 ;;
+    esac
 }
 
 # YAML 双引号值转义（单行字段用：换行/制表压成空格，适合订阅链接与名称）。
@@ -450,10 +457,10 @@ detect_distro() {
         *)                   distro="${distro^}" ;;
     esac
     pkg_mgr=""
-    local cand
+    local candidate
     # ID_LIKE 可能含多个值（如 "rhel centos fedora"），逐个尝试
-    for cand in ${ID:-} ${ID_LIKE:-}; do
-        case "$cand" in
+    for candidate in ${ID:-} ${ID_LIKE:-}; do
+        case "$candidate" in
             debian|ubuntu)
                 pkg_mgr="apt" ;;
             fedora)
@@ -575,7 +582,7 @@ install_dependencies() {
     local -a want_pkgs=() miss=()
     local t tz_pkg=""
 
-    for t in unzip gzip jq iptables flock pgrep; do
+    for t in unzip gzip jq flock pgrep; do
         command_exists "$t" || want_pkgs+=("$(pkg_name_for "$t")")
     done
     # 证书包不是命令：以证书文件是否存在为准
@@ -850,8 +857,11 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
     log_debug "下载地址：${desc} <- ${resolved}"
 
     if fetch_to "$resolved" "${dest}.part"; then
-        mv -f -- "${dest}.part" "$dest"
-        return 0
+        if mv -f -- "${dest}.part" "$dest"; then
+            return 0
+        fi
+        log_error "${desc}下载完成但移动到目标位置失败：${dest}"
+        return 1
     fi
 
     # 测速选中直连但实际拉不动时，改用镜像兜底
@@ -859,9 +869,12 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
         [[ "$resolved" == "${m}/"* ]] && continue
         log_warn "${desc}直连失败，改用镜像 ${m} 重试"
         if fetch_to "${m}/${url}" "${dest}.part"; then
+            if ! mv -f -- "${dest}.part" "$dest"; then
+                log_error "${desc}下载完成但移动到目标位置失败：${dest}"
+                return 1
+            fi
             url_prefix="$m"
             use_cdn=true
-            mv -f -- "${dest}.part" "$dest"
             log_success "${desc}已通过镜像下载完成"
             return 0
         fi
@@ -899,32 +912,24 @@ detect_network_info() {
     [[ -n "$ipv4" ]] || ipv4="127.0.0.1"
 }
 
-# uname -m → mihomo 资产架构标识（可能有多个候选，按优先级逐行输出）。
+# 识别系统架构：uname -m → mihomo 资产架构标识，不支持的架构给出明确提示。
 # 仅保留主流架构：x86_64 / i686 / aarch64 / armv7l / s390x。
 # amd64 使用 compatible 变体，兼容不支持 v2/v3 指令集的老 CPU；
 # arm64 官方无 compatible 变体；armv8l 是 32 位用户空间的 ARMv8，仍取 armv7 资产。
-arch_candidates() {
-    case "$1" in
-        x86_64|amd64)          printf 'amd64\n' ;;
-        i386|i486|i586|i686)   printf '386\n' ;;
-        aarch64|arm64)         printf 'arm64\n' ;;
-        armv8l|armv7l|armv7)   printf 'armv7\n' ;;
-        s390x)                 printf 's390x\n' ;;
-        *) return 1 ;;
-    esac
-}
-
-# 识别系统架构，不支持的架构给出明确提示。
 detect_arch() {
-    local toks
     arch_raw=$(uname -m)
-    toks=$(arch_candidates "$arch_raw" || true)
-    arch=${toks%%$'\n'*}
-    if [[ -z "$arch" ]]; then
-        log_error "不支持的架构：${arch_raw}"
-        log_error "支持：x86_64 i686 aarch64 armv7l s390x"
-        return 1
-    fi
+    case "$arch_raw" in
+        x86_64|amd64)          arch="amd64" ;;
+        i386|i486|i586|i686)   arch="386" ;;
+        aarch64|arm64)         arch="arm64" ;;
+        armv8l|armv7l|armv7)   arch="armv7" ;;
+        s390x)                 arch="s390x" ;;
+        *)
+            log_error "不支持的架构：${arch_raw}"
+            log_error "支持：x86_64 i686 aarch64 armv7l s390x"
+            return 1
+            ;;
+    esac
 }
 
 # 读取内核参数值，读取失败按 0 处理。
@@ -1144,25 +1149,21 @@ fetch_latest_version() { # 校验 null 与空值
 # 官方未发布该变体时回退到普通 amd64；arm64 无 compatible 变体，
 # 其余架构同样不带该后缀。
 binary_asset_candidates() {
-    local tok
-    while IFS= read -r tok; do
-        [[ -n "$tok" ]] || continue
-        if [[ "$tok" == "amd64" ]]; then
-            if [[ "$channel" == "alpha" ]]; then
-                printf 'mihomo-linux-amd64-compatible-%s\n' "$version"
-                printf 'mihomo-linux-amd64-%s\n' "$version"
-            else
-                printf 'mihomo-linux-amd64-compatible-v%s\n' "$version"
-                printf 'mihomo-linux-amd64-v%s\n' "$version"
-            fi
-            continue
-        fi
+    if [[ "$arch" == "amd64" ]]; then
         if [[ "$channel" == "alpha" ]]; then
-            printf 'mihomo-linux-%s-%s\n' "$tok" "$version"
+            printf 'mihomo-linux-amd64-compatible-%s\n' "$version"
+            printf 'mihomo-linux-amd64-%s\n' "$version"
         else
-            printf 'mihomo-linux-%s-v%s\n' "$tok" "$version"
+            printf 'mihomo-linux-amd64-compatible-v%s\n' "$version"
+            printf 'mihomo-linux-amd64-v%s\n' "$version"
         fi
-    done < <(arch_candidates "$arch_raw" || true)
+        return 0
+    fi
+    if [[ "$channel" == "alpha" ]]; then
+        printf 'mihomo-linux-%s-%s\n' "$arch" "$version"
+    else
+        printf 'mihomo-linux-%s-v%s\n' "$arch" "$version"
+    fi
 }
 
 # 资产下载地址：正式版走 /v<版本>/，测试版走 /Prerelease-Alpha/
@@ -1290,12 +1291,30 @@ rollback_binary() { # $1=备份路径
     return 1
 }
 
+# 原子写版本记录：先写同目录临时文件再 mv 覆盖，写失败时旧记录保持完整，
+# 不会出现二进制已换新、记录却写一半的情况。调用方须在全部步骤成功后才调用。
+write_version_file() { # $1=版本号
+    local tmp
+    tmp=$(mktemp "${ROOT_DIR}/.version.XXXXXX" 2>/dev/null) || return 1
+    tmp_files+=("$tmp")
+    if ! printf '%s\n' "$1" >"$tmp" 2>/dev/null; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    mv -f -- "$tmp" "$VERSION_FILE" 2>/dev/null
+}
+
 # 安装二进制，带旧版本备份、失败回滚，以及"原来在跑就重新拉起"。
 install_binary() { # $1=新二进制路径
-    local src="$1" bak="${BIN_FILE}.bak" was_running=0
+    local src="$1" bak="${BIN_FILE}.bak" was_running=0 had_old=0
 
     if [[ -f "$BIN_FILE" ]]; then
-        cp -f -- "$BIN_FILE" "$bak" || log_warn "备份旧二进制失败"
+        had_old=1
+        # 备份失败就中止：没有可回滚的旧二进制时不替换，当前版本保持不动
+        if ! cp -f -- "$BIN_FILE" "$bak"; then
+            log_error "备份旧二进制失败，已中止替换（当前版本未改动）"
+            return 1
+        fi
         if service_is_active; then
             was_running=1
         fi
@@ -1304,14 +1323,35 @@ install_binary() { # $1=新二进制路径
     if ! mv -f -- "$src" "$BIN_FILE"; then
         log_error "替换二进制失败"
         # 全新安装没有旧二进制可回滚，此时只提示失败，不打印无意义的恢复命令
-        if [[ -f "$bak" ]]; then
+        if (( had_old )); then
             rollback_binary "$bak" || true
-            service_do start >/dev/null 2>&1 || true
+            if (( was_running )); then
+                service_do start >/dev/null 2>&1 || true
+            fi
         fi
         return 1
     fi
-    chmod +x "$BIN_FILE" || log_warn "设置可执行权限失败：${BIN_FILE}"
-    printf '%s\n' "$version" >"$VERSION_FILE" 2>/dev/null || log_warn "写入版本记录失败：${VERSION_FILE}"
+    if ! chmod +x "$BIN_FILE"; then
+        log_error "设置可执行权限失败：${BIN_FILE}"
+        if (( had_old )); then
+            rollback_binary "$bak" || true
+            if (( was_running )); then
+                service_do start >/dev/null 2>&1 || true
+            fi
+        fi
+        return 1
+    fi
+    # 版本记录最后写：写失败说明磁盘/权限异常，回滚旧二进制使记录与实际一致
+    if ! write_version_file "$version"; then
+        log_error "写入版本记录失败：${VERSION_FILE}"
+        if (( had_old )); then
+            rollback_binary "$bak" || true
+            if (( was_running )); then
+                service_do start >/dev/null 2>&1 || true
+            fi
+        fi
+        return 1
+    fi
 
     # 覆盖安装时原服务是运行中的：先按现有配置拉起来，避免后续步骤失败后机器一直停服；
     # 配置写入成功后还会再重启一次，多这一次重启不影响结果。
@@ -1322,15 +1362,15 @@ install_binary() { # $1=新二进制路径
 
 # 下载、校验并安装 mihomo 内核。
 # 下载并校验 mihomo 二进制，解压到安装目录。
-# 依赖全局 channel / arch_raw；成功时写入全局 version 与 base（资产名），返回 0
-fetch_mihomo_binary() {
+# 依赖全局 channel / arch（调用前须先 detect_arch）；$1=调用方已查到的版本号（可选，
+# 传入则不再重复查询）；成功时写入全局 version 与 base（资产名），返回 0
+fetch_mihomo_binary() { # $1=已查到的版本号（可选）
     local -a cands=()
     local c url gz
     base=""
 
-    if [[ -n "${version_hint:-}" ]]; then
-        version="$version_hint"
-        version_hint=""
+    if [[ -n "${1:-}" ]]; then
+        version="$1"
     elif [[ "$channel" == "alpha" ]]; then
         version=$(fetch_alpha_version) || { log_error "获取测试版版本号失败，请检查网络"; return 1; }
     else
@@ -1347,7 +1387,7 @@ fetch_mihomo_binary() {
         return 1
     fi
 
-    # 逐个候选探测：应对 mips 浮点变体、loong64 ABI 等无法从 uname 判定的差异
+    # 逐个候选探测：amd64 先试 compatible 变体，未发布时回退普通变体
     for c in "${cands[@]}"; do
         url=$(binary_asset_url "${c}.gz")
         if probe_asset "$url" || probe_asset "${MIRRORS[0]}/${url}"; then
@@ -1404,8 +1444,9 @@ fetch_mihomo_binary() {
 
 # 安装 mihomo 二进制：下载校验通过后替换到安装目录。
 download_mihomo_binary() {
-    fetch_mihomo_binary || return 1
-    install_binary "${ROOT_DIR}/${base}"
+    # 安装路径没有预查版本号，传空让 fetch_mihomo_binary 自己查询
+    fetch_mihomo_binary "" || return 1
+    install_binary "${ROOT_DIR}/${base}" || return 1
     log_success "mihomo 二进制已就绪"
 }
 
@@ -1589,11 +1630,11 @@ backup_config() {
     local bak="${CONFIG_FILE}.bak"
     (( keep_existing )) || return 0
     [[ -f "$CONFIG_FILE" ]] || return 0
-    if ! cp -f -- "$CONFIG_FILE" "$bak"; then
+    # 先写临时文件再原子替换：复制失败/断电时旧备份保持完整
+    if ! atomic_install "$CONFIG_FILE" "$bak" 600; then
         log_error "配置备份失败，已中止写入"
         return 1
     fi
-    chmod 600 "$bak"
     printf '%s' "$bak"
 }
 
@@ -1602,8 +1643,8 @@ count_providers() { # $1=文件，缺省为当前配置
     local file="${1:-$CONFIG_FILE}"
     # 文件缺失时直接返回 0：awk 打不开文件会报错并以非 0 退出，调用点会被误判为失败
     [[ -f "$file" ]] || { printf '0'; return 0; }
-    awk '
-        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
+    awk -v re_pp="$RE_PROXY_PROVIDERS" '
+        $0 ~ re_pp { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ { c++ }
         END { print c + 0 }
@@ -1637,47 +1678,6 @@ read_subscription() { # $1=序号
     printf '      additional-prefix: "[%s]"\n' "$(sanitize_yaml "$name")"
 }
 
-# 兼容层：修正上游默认配置中的布尔值笔误（如 tcp-concurrent: tru）
-# 上游已于 2026-10-20 修复该行；保留此函数用于应对镜像/CDN 缓存旧文件的场景，
-# 只匹配 4 种确定拼写，不会掩盖其他类型的配置错误（那些由 config_test 拦截）。
-# 若确认镜像缓存均已刷新，可连同调用处一并删除。
-normalize_config() { # $1=配置文件
-    local f="$1" tmp rc=0
-    tmp=$(mktemp "${ROOT_DIR}/.norm.XXXXXX")
-    tmp_files+=("$tmp")
-
-    awk '
-        {
-            sub(/\r$/, "")
-            if ($0 ~ /^[[:space:]]*[A-Za-z0-9_-]+:[[:space:]]*(tru|ture)[[:space:]]*$/) {
-                sub(/(tru|ture)[[:space:]]*$/, "true")
-                fixed = 1
-            } else if ($0 ~ /^[[:space:]]*[A-Za-z0-9_-]+:[[:space:]]*(flase|fasle)[[:space:]]*$/) {
-                sub(/(flase|fasle)[[:space:]]*$/, "false")
-                fixed = 1
-            }
-            print
-        }
-        END { exit(fixed ? 3 : 0) }
-    ' "$f" >"$tmp" || rc=$?
-
-    case "$rc" in
-        0)
-            mv -f -- "$tmp" "$f"
-            ;;
-        3)
-            mv -f -- "$tmp" "$f"
-            log_warn "已修正上游默认配置中的布尔值笔误（如 tcp-concurrent: tru → true）"
-            ;;
-        *)
-            rm -f -- "$tmp"
-            log_error "配置规范化失败"
-            return 1
-            ;;
-    esac
-    return 0
-}
-
 # 用 mihomo 自身校验配置，失败时打印原因。
 config_test() { # $1=配置文件
     local out
@@ -1705,12 +1705,12 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
 
     before=$(count_providers "$src")
 
-    if grep -Eq '^proxy-providers:[[:space:]]*(#.*)?$' "$src"; then
+    if grep -Eq "$RE_PROXY_PROVIDERS" "$src"; then
         # 追加到段末，并把整段重排为规范缩进（provider 键 2 空格、子键 4 空格、
         # additional-prefix 6 空格），段内空行一律去掉。
         # 这样无论原文件是脚本生成还是手工编辑过缩进，追加后都能与既有条目对齐，
         # 也不会出现段头与下一个顶层键之间的空行被夹到两个 provider 之间。
-        awk -v bf="$block_file" '
+        awk -v re_pp="$RE_PROXY_PROVIDERS" -v bf="$block_file" '
             function lead(s,    n) {
                 n = 0
                 while (substr(s, n + 1, 1) == " ") n++
@@ -1727,7 +1727,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
             END {
                 s = 0; e = 0
                 for (i = 1; i <= NR; i++) {
-                    if (s == 0 && lines[i] ~ /^proxy-providers:[[:space:]]*(#.*)?$/) { s = i; continue }
+                    if (s == 0 && lines[i] ~ re_pp) { s = i; continue }
                     if (s > 0 && lines[i] ~ /^[^[:space:]#]/) { e = i; break }
                 }
                 if (s == 0) { for (i = 1; i <= NR; i++) print lines[i]; exit }
@@ -1814,14 +1814,14 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
         log_warn "配置中既无 proxy-providers 段也无标记，已追加到文件末尾"
     fi
 
-    if ! grep -q '^proxy-providers:' "$dst"; then
+    if ! grep -Eq "$RE_PROXY_PROVIDERS" "$dst"; then
         log_error "写入失败：结果中缺少 proxy-providers 段"
         return 1
     fi
 
     # 数量校验看不出重复键：同名 provider 会写出两份并互相覆盖，必须单独拦一次。
-    dup=$(awk '
-        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
+    dup=$(awk -v re_pp="$RE_PROXY_PROVIDERS" '
+        $0 ~ re_pp { f = 1; next }
         f && /^[^[:space:]#]/            { f = 0 }
         f && /^[[:space:]]+provider_[0-9]+:/ {
             if (seen[$1]++) { print $1; exit }
@@ -2135,8 +2135,8 @@ panel_url() {
 # 只取段体：inject_providers 的标记分支会自行补 proxy-providers: 段头，
 # 这里若带上段头会与它形成重复键，导致 YAML 解析失败。
 extract_providers() { # $1=配置文件；无该段时输出为空
-    awk '
-        /^proxy-providers:[[:space:]]*(#.*)?$/ { f = 1; next }
+    awk -v re_pp="$RE_PROXY_PROVIDERS" '
+        $0 ~ re_pp { f = 1; next }
         f && /^[^[:space:]#]/            { exit }
         f                               { print }
     ' "$1"
@@ -2161,7 +2161,6 @@ config_mihomo() {
     base=$(mktemp "${ROOT_DIR}/.config.XXXXXX")
     tmp_files+=("$base")
     download_file "$CONFIG_URL" "$base" "默认配置" || die "配置文件下载失败"
-    normalize_config "$base" || die "配置规范化失败"
 
     # 先校验上游配置本身：不通过就中止，现有配置保持不动
     if ! config_test "$base"; then
@@ -2254,10 +2253,6 @@ install_default_config_only() {
     tmp_files+=("$base")
     if ! download_file "$CONFIG_URL" "$base" "默认配置"; then
         log_error "默认配置下载失败"
-        return 1
-    fi
-    if ! normalize_config "$base"; then
-        log_error "配置规范化失败"
         return 1
     fi
 
@@ -2517,37 +2512,37 @@ choose_channel() {
     [[ -n "$channel" ]] && return 0
 
     # 覆盖安装时默认沿用当前内核通道，避免测试版被悄悄换回正式版
-    local def="stable" cur=""
+    local default_channel="stable" current_version=""
     if [[ -f "$VERSION_FILE" ]]; then
-        cur=$(cat "$VERSION_FILE" 2>/dev/null || true)
-        [[ "$cur" == *alpha* ]] && def="alpha"
+        current_version=$(cat "$VERSION_FILE" 2>/dev/null || true)
+        [[ "$current_version" == *alpha* ]] && default_channel="alpha"
     fi
 
     if ! is_interactive; then
-        channel="$def"
+        channel="$default_channel"
         return 0
     fi
 
     printf '\n'
     hr
     printf '%s\n' "${COLOR_CYAN}请选择要安装的内核通道${COLOR_RESET}"
-    local d1="" d2="" dn="1"
-    if [[ "$def" == "alpha" ]]; then
-        d2="（默认，当前已安装）"; dn="2"
+    local stable_note="" alpha_note="" default_choice="1"
+    if [[ "$default_channel" == "alpha" ]]; then
+        alpha_note="（默认，当前已安装）"; default_choice="2"
     else
-        d1="（默认）"
+        stable_note="（默认）"
     fi
-    printf '%s\n' "${COLOR_GREEN}1${COLOR_RESET}. 正式版 stable${d1}"
-    printf '%s\n' "${COLOR_GREEN}2${COLOR_RESET}. 测试版 alpha${d2}"
+    printf '%s\n' "${COLOR_GREEN}1${COLOR_RESET}. 正式版 stable${stable_note}"
+    printf '%s\n' "${COLOR_GREEN}2${COLOR_RESET}. 测试版 alpha${alpha_note}"
     hr
 
-    local ans=""
-    read_input ans "请输入选项 [${dn}]: "
-    ans=${ans//[[:space:]]/}
-    case "$ans" in
+    local answer=""
+    read_input answer "请输入选项 [${default_choice}]: "
+    answer=${answer//[[:space:]]/}
+    case "$answer" in
         2|a|A|alpha|Alpha)   channel="alpha" ;;
         1|s|S|stable|Stable) channel="stable" ;;
-        *)                   channel="$def" ;;
+        *)                   channel="$default_channel" ;;
     esac
     # channel_name 已包含中文名与英文代号（如「正式版（stable）」），此处不再重复拼接通道值
     log_info "已选择：$(channel_name "$channel")"
