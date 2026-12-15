@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/13 根目录资源'
+title '1/14 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/13 目录结构（根目录单一来源）'
+title '2/14 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/13 bash 语法'
+title '3/14 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/13 行尾必须为 LF'
+title '4/14 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/13 版本号一致性'
+title '5/14 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/13 固定 main 来源（无脚本通道）'
+title '6/14 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/13 mihomo 内核通道 stable / alpha 保留'
+title '7/14 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/13 可执行位 / shellcheck'
+title '8/14 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -211,9 +211,20 @@ for f in "${FILES[@]}"; do
 done
 
 if command -v shellcheck >/dev/null 2>&1; then
+    # 两个脚本并行检查，结果仍按文件顺序汇报
+    sc_pids=()
     for f in "${FILES[@]}"; do
+        if [[ -f "${ROOT_DIR}/${f}" ]]; then
+            shellcheck -S error -x "${ROOT_DIR}/${f}" >/dev/null 2>&1 &
+            sc_pids+=("$!")
+        else
+            sc_pids+=(0)
+        fi
+    done
+    for i in "${!FILES[@]}"; do
+        f="${FILES[$i]}"
         [[ -f "${ROOT_DIR}/${f}" ]] || continue
-        if shellcheck -S error -x "${ROOT_DIR}/${f}" >/dev/null 2>&1; then
+        if wait "${sc_pids[$i]}"; then
             ok "shellcheck ${f}"
         else
             bad "shellcheck 报 error ${f}"
@@ -223,9 +234,9 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/13 OpenRC 日志转发 ----------
+# ---------- 9/14 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/13 OpenRC 日志转发'
+title '9/14 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
@@ -233,9 +244,9 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/13 关键路径回归 ----------
+# ---------- 10/14 关键路径回归 ----------
 # 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
-title '10/13 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+title '10/14 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
 fn_body() { # $1=文件 $2=函数名
@@ -362,8 +373,8 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/13 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
-title '11/13 修复回归（2.6.12 的 A/B 修复）'
+# ---------- 11/14 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/14 修复回归（2.6.12 的 A/B 修复）'
 
 # 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
 # fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
@@ -432,9 +443,9 @@ else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
 
-# ---------- 12/13 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
+# ---------- 12/14 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
 # 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
-title '12/13 修复回归（2.6.14）'
+title '12/14 修复回归（2.6.14）'
 tmp_dir="$(mktemp -d)"
 harness="${tmp_dir}/harness.sh"
 {
@@ -606,13 +617,13 @@ fi
 rm -rf -- "$tmp_dir"
 
 
-# ---------- 13/13 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
-title '13/13 修复回归（2.6.15）'
+# ---------- 13/14 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
+title '13/14 修复回归（2.6.15）'
 tmp13="$(mktemp -d)"
 harness13="${tmp13}/harness.sh"
 {
     printf '%s\n' 'log_info() { :; }' 'log_warn() { :; }' 'log_error() { printf "ERR:%s\n" "$*" >&2; }' 'log_success() { :; }' 'log_debug() { :; }'
-    printf '%s\n' 'COLOR_CYAN=""' 'COLOR_RESET=""' 'tmp_files=()' 'MIRRORS=()' 'url_prefix=""' 'use_cdn=false' 'keep_existing=1'
+    printf '%s\n' 'COLOR_CYAN=""' 'COLOR_RESET=""' 'tmp_files=()' 'MIRRORS=()' 'url_prefix=""' 'use_cdn=false' 'resolved_url=""' 'race_winner=-1' 'source_decided=0' 'source_decided_at=-600' 'keep_existing=1'
     printf 'ROOT_DIR=%q\n' "$tmp13"
     printf 'CONFIG_FILE=%q\n' "${tmp13}/config.yaml"
     fn_body "${ROOT_DIR}/mihomo.sh" read_input
@@ -658,7 +669,7 @@ if (( num_bad == 0 )); then ok '订阅编号长度校验（超长不溢出）'; 
 # download_file 移动失败返回非 0：目标在不存在的目录下，mv 必失败
 dl_out="$(bash -c '
     source "$1"
-    resolve_url() { printf "%s" "$1"; }
+    resolve_url() { resolved_url="$1"; }
     fetch_to() { printf "data" >"$2"; }
     download_file "https://example.invalid/x" "$2/no-such-dir/x" "测试文件"
 ' _ "$harness13" "$tmp13" 2>&1)" && dl_rc=0 || dl_rc=$?
@@ -666,7 +677,7 @@ if [[ "$dl_rc" -ne 0 ]]; then ok 'download_file 移动失败返回非 0'; else b
 # download_file 正常路径仍成功
 if bash -c '
     source "$1"
-    resolve_url() { printf "%s" "$1"; }
+    resolve_url() { resolved_url="$1"; }
     fetch_to() { printf "data" >"$2"; }
     download_file "https://example.invalid/x" "$2/dl.bin" "测试文件"
 ' _ "$harness13" "$tmp13" >/dev/null 2>&1 && [[ "$(cat "${tmp13}/dl.bin")" == "data" ]]; then
@@ -746,6 +757,89 @@ if grep -qE '^\s*ip: &ip \{.*proxy: 默认\}' "${ROOT_DIR}/config.yaml" \
 else
     bad 'config.yaml 规则锚点缺 proxy: 默认'
 fi
+
+# ---------- 14/14 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
+title '14/14 性能回归（并行探测与选源复用）'
+tmp14="$(mktemp -d)"
+harness14="${tmp14}/harness.sh"
+{
+    printf '%s\n' 'log_info() { :; }' 'log_warn() { :; }' 'log_error() { :; }' 'log_success() { :; }' 'log_debug() { :; }'
+    printf '%s\n' 'MIRRORS=("https://m1" "https://m2")' 'PROBE_TARGETS=("https://t1" "https://t2" "https://t3")'
+    printf '%s\n' 'use_cdn=false' 'url_prefix=""' 'resolved_url=""' 'race_winner=-1' 'source_decided=0' 'source_decided_at=-600' 'tmp_files=()'
+    fn_body "${ROOT_DIR}/mihomo.sh" stop_job_tree
+    fn_body "${ROOT_DIR}/mihomo.sh" race_probe
+    fn_body "${ROOT_DIR}/mihomo.sh" check_network
+    fn_body "${ROOT_DIR}/mihomo.sh" resolve_url
+    fn_body "${ROOT_DIR}/mihomo.sh" pick_fastest_source
+    fn_body "${ROOT_DIR}/mihomo.sh" download_file
+} >"$harness14"
+perf_out="$(bash -c '
+    source "$1"
+    tmp="$2"
+    now_ms() { local n; n=$(date +%s%N 2>/dev/null); case "$n" in *[!0-9]*|"") printf 0 ;; *) printf "%s" $((n / 1000000)) ;; esac; }
+    # check_network：前两个目标慢失败、第三个快成功，竞速应只等快者
+    probe_url() { case "$1" in *t3*) sleep 0.1 ;; *) sleep 0.8; return 1 ;; esac; }
+    s=$(now_ms); check_network; e=$(now_ms)
+    printf "check_ms=%s check_cdn=%s\n" $((e - s)) "$use_cdn"
+    # resolve_url：直连与 m1 慢失败、m2 快成功
+    probe_url() { printf "%s\n" "$1" >>"$tmp/probes"; case "$1" in *m2*) sleep 0.1 ;; *) sleep 0.8; return 1 ;; esac; }
+    fetch_to() { printf data >"$2"; }
+    use_cdn=false; url_prefix=""; source_decided=0
+    s=$(now_ms); resolve_url "https://example.com/x" probe_url; e=$(now_ms)
+    printf "resolve_ms=%s resolved=%s prefix=%s\n" $((e - s)) "$resolved_url" "$url_prefix"
+    # 首次下载验证选源后，第二次下载不得再探测
+    download_file "https://example.com/x" "$tmp/a" test probe_url
+    probes_before=$(wc -l <"$tmp/probes")
+    download_file "https://example.com/y" "$tmp/b" test probe_url
+    probes_after=$(wc -l <"$tmp/probes")
+    printf "probes_before=%s probes_after=%s decided=%s content=%s\n" \
+        "$probes_before" "$probes_after" "$source_decided" "$(cat "$tmp/b")"
+    # pick_fastest_source：直连慢、两镜像并行测速
+    measure_speed() { sleep 0.4; case "$1" in https://m1/*) printf 900 ;; https://m2/*) printf 800 ;; *) printf 100 ;; esac; }
+    use_cdn=false; url_prefix=""; source_decided=0
+    s=$(now_ms); pick_fastest_source "https://example.com/big"; e=$(now_ms)
+    printf "pick_ms=%s pick_prefix=%s pick_decided=%s\n" $((e - s)) "$url_prefix" "$source_decided"
+    # 已验证源失效时 download_file 换备用源并更新结论
+    fetch_to() { case "$1" in https://m1/*) return 1 ;; *) printf data >"$2" ;; esac; }
+    download_file "https://example.com/z" "$tmp/c" test probe_url
+    printf "fallback_prefix=%s fallback_cdn=%s fallback_content=%s\n" \
+        "${url_prefix:-none}" "$use_cdn" "$(cat "$tmp/c")"
+' _ "$harness14" "$tmp14" 2>/dev/null)" || perf_out=""
+perf_get() { printf '%s\n' "$perf_out" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+check_ms="$(perf_get check_ms)"
+if [[ "$check_ms" =~ ^[0-9]+$ ]] && (( check_ms < 600 )) \
+    && [[ "$(perf_get check_cdn)" == "false" ]]; then
+    ok "check_network 并行竞速（${check_ms}ms，串行需约 1700ms）"
+else
+    bad "check_network 竞速异常（输出：${perf_out}）"
+fi
+resolve_ms="$(perf_get resolve_ms)"
+if [[ "$resolve_ms" =~ ^[0-9]+$ ]] && (( resolve_ms < 600 )) \
+    && [[ "$(perf_get resolved)" == "https://m2/https://example.com/x" ]]; then
+    ok "resolve_url 并行竞速选最快源（${resolve_ms}ms，串行需约 1700ms）"
+else
+    bad "resolve_url 竞速异常（输出：${perf_out}）"
+fi
+if [[ "$(perf_get probes_before)" == "$(perf_get probes_after)" ]] \
+    && [[ "$(perf_get decided)" == "1" && "$(perf_get content)" == "data" ]]; then
+    ok '选源验证后后续下载不再重复探测'
+else
+    bad "选源复用异常（输出：${perf_out}）"
+fi
+pick_ms="$(perf_get pick_ms)"
+if [[ "$pick_ms" =~ ^[0-9]+$ ]] && (( pick_ms < 1000 )) \
+    && [[ "$(perf_get pick_prefix)" == "https://m1" && "$(perf_get pick_decided)" == "1" ]]; then
+    ok "镜像并行测速（${pick_ms}ms，串行需约 1200ms）"
+else
+    bad "镜像并行测速异常（输出：${perf_out}）"
+fi
+if [[ "$(perf_get fallback_prefix)" == "none" && "$(perf_get fallback_cdn)" == "false" \
+    && "$(perf_get fallback_content)" == "data" ]]; then
+    ok '已验证源失效时换备用源并更新结论'
+else
+    bad "下载备用源切换异常（输出：${perf_out}）"
+fi
+rm -rf -- "$tmp14"
 
 # ---------- 汇总 ----------
 printf '\n'

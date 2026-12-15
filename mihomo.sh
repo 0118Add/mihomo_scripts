@@ -5,7 +5,7 @@
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.16
+# ver    : 2.6.17
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.16"
+readonly SCRIPT_VERSION="2.6.17"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -100,7 +100,12 @@ channel=""             # stable=正式版内核 / alpha=测试版内核
 ipv4=""
 ipv6=""
 use_cdn=false
-url_prefix=""
+url_prefix=""          # 空 = 直连；非空 = 已验证可用的镜像前缀
+resolved_url=""        # resolve_url 的结果（全局返回，避免子 shell 丢失选源结论）
+race_winner=-1         # race_probe 胜出候选下标
+source_decided=0       # 1=本轮已测速/下载验证选源，后续下载不再重复探测
+source_decided_at=-600 # 选源结论时刻（SECONDS），超过 10 分钟重新探测，避免网络变化后用旧结论
+network_info_at=-60    # detect_network_info 上次执行时刻（SECONDS），10 秒内复用
 controller_secret=""   # 面板密钥，重置配置时重新生成
 secret_enabled=1       # 是否启用面板密钥：1=启用 0=禁用（由 ask_secret 决定）
 provider_total=0       # select_provider 统计到的订阅总数
@@ -504,11 +509,12 @@ service_is_active() {
 
 # 等待服务进入运行状态：systemd 处于 activating 时 is-active 返回非 0，
 # 启动稍慢就被单次判定为失败会导致配置被无谓回滚，故改为轮询。
-# 必须连续 3 次（约 3 秒）都是运行中才算成功：Restart=always 下服务启动后很快崩溃时，
+# 必须连续 10 次（0.2 秒间隔、跨度约 1.8 秒）都是运行中才算成功：Restart=always 下服务启动后很快崩溃时，
 # 状态会在"启动中/运行中"之间来回跳，只看到一次运行中不能说明服务稳定。
 wait_active() { # $1=最多等待秒数，默认 10
-    local i ok=0 need=3 limit="${1:-10}"
-    for ((i = 0; i < limit + need; i++)); do
+    local i ok=0 need=10 limit="${1:-10}" checks
+    checks=$(( limit * 5 + need ))
+    for ((i = 0; i < checks; i++)); do
         if service_is_active; then
             ok=$((ok + 1))
             if (( ok >= need )); then
@@ -517,7 +523,7 @@ wait_active() { # $1=最多等待秒数，默认 10
         else
             ok=0
         fi
-        sleep 1
+        sleep 0.2
     done
     return 1
 }
@@ -625,59 +631,125 @@ probe_url() {
     http_probe "$1" 8
 }
 
-# 探测直连是否可用，据此决定优先走直连还是镜像。
-check_network() {
-    local t
-    for t in "${PROBE_TARGETS[@]}"; do
-        if probe_url "$t"; then
-            use_cdn=false
-            log_info "网络环境正常，优先直连"
-            return 0
-        fi
+# 终止后台探测及其子进程（curl/wget）：只 kill 子 shell 会留下孤儿进程继续占带宽，
+# 且可能继承运行锁描述符。按 /proc 父子关系自底向上终止。
+stop_job_tree() { # $1=pid
+    local pid="$1" stat content rest child
+    local -a children=() fields=()
+    for stat in /proc/[0-9]*/stat; do
+        [[ -r "$stat" ]] || continue
+        content=$(<"$stat") || continue
+        rest="${content##*) }"
+        read -ra fields <<<"$rest" || continue
+        [[ "${fields[1]:-}" == "$pid" ]] || continue
+        child="${stat#/proc/}"
+        children+=("${child%%/*}")
     done
+    for child in "${children[@]}"; do
+        stop_job_tree "$child"
+    done
+    kill "$pid" 2>/dev/null || true
+}
+
+# 并行竞速探测：全部候选同时探测，第一个成功者胜出并终止其余探测。
+# 串行探测在直连被墙时要逐个等满超时（check_network 最坏 3×8 秒、resolve_url
+# 最坏 3 个候选逐个超时），竞速后只等最快成功者，失败候选的超时不再叠加。
+# 成功时 race_winner 为胜出候选下标；全部失败返回 1。
+race_probe() { # $1=探测函数 其余=候选 URL
+    local probe="$1"
+    shift
+    local -a urls=("$@") pids=() done_flags=()
+    local i j pid alive rc
+    race_winner=-1
+    (( ${#urls[@]} > 0 )) || return 1
+    for i in "${!urls[@]}"; do
+        # 关闭锁描述符 9：探测进程不得继承运行锁
+        ( "$probe" "${urls[$i]}" ) </dev/null >/dev/null 2>&1 9>&- &
+        pids+=("$!")
+        done_flags+=(0)
+    done
+    while true; do
+        alive=0
+        for i in "${!pids[@]}"; do
+            (( done_flags[i] )) && continue
+            pid="${pids[$i]}"
+            if kill -0 "$pid" 2>/dev/null; then
+                alive=1
+                continue
+            fi
+            done_flags[i]=1
+            rc=0
+            wait "$pid" || rc=$?
+            if (( rc == 0 )); then
+                race_winner="$i"
+                for j in "${!pids[@]}"; do
+                    (( done_flags[j] )) && continue
+                    stop_job_tree "${pids[$j]}"
+                    wait "${pids[$j]}" 2>/dev/null || true
+                done
+                return 0
+            fi
+        done
+        (( alive )) || return 1
+        sleep 0.05 2>/dev/null || sleep 1
+    done
+}
+
+# 探测直连是否可用，据此决定优先走直连还是镜像。三个目标并行竞速，
+# 任一可达即判定直连可用，不再逐个等满 8 秒超时。
+check_network() {
+    if race_probe probe_url "${PROBE_TARGETS[@]}"; then
+        use_cdn=false
+        log_info "网络环境正常，优先直连"
+        return 0
+    fi
     use_cdn=true
     log_warn "直连探测失败，优先尝试镜像加速"
 }
 
-# 地址解析：直连优先 → 镜像兜底。
-# 注意：调用方都是 resolved=$(resolve_url ...)，函数在子 shell 里执行，
-# 这里对 url_prefix 的赋值带不回调用方；真正生效的前缀由 pick_fastest_source 设置。
+# 地址解析：直连与镜像并行竞速探测，最快可达者胜出，结果写入全局 resolved_url。
+# 不再用 resolved=$(resolve_url ...) 的子 shell 形式：那样 url_prefix 的选源结论
+# 带不回调用方，每个文件都要重新探测一遍。
 # $2=探测函数，默认 probe_url。probe_url 是全量 GET 且只等 8 秒，
 # 仅适用于小文件；大资产（内核二进制、面板压缩包）必须传 probe_asset，
 # 用 HEAD + Range 探测，否则慢速网络下会把可达地址误判为不可达。
-resolve_url() { # $1=url $2=探测函数
-    local url="$1" probe="${2:-probe_url}" cand m
-    if [[ -n "$url_prefix" ]]; then
-        cand="${url_prefix}/${url}"
-        if "$probe" "$cand"; then
-            printf '%s' "$cand"
-            return 0
+resolve_url() { # $1=url $2=探测函数，结果写入全局 resolved_url
+    local url="$1" probe="${2:-probe_url}" m
+    local -a cands=() prefixes=()
+    resolved_url=""
+    # 本轮已测速选源或已成功下载验证过：直接复用结论，不再逐文件重复探测。
+    # 若该源实际下载失败，download_file 会依次换备用源并更新结论。
+    if (( source_decided && SECONDS - source_decided_at < 600 )); then
+        if [[ -n "$url_prefix" ]]; then
+            resolved_url="${url_prefix}/${url}"
+        else
+            resolved_url="$url"
         fi
-        url_prefix=""
+        return 0
     fi
     if [[ "$use_cdn" == true ]]; then
         for m in "${MIRRORS[@]}"; do
-            cand="${m}/${url}"
-            if "$probe" "$cand"; then
-                url_prefix="$m"
-                printf '%s' "$cand"
-                return 0
-            fi
+            cands+=("${m}/${url}")
+            prefixes+=("$m")
+        done
+        cands+=("$url")
+        prefixes+=("")
+    else
+        cands+=("$url")
+        prefixes+=("")
+        for m in "${MIRRORS[@]}"; do
+            cands+=("${m}/${url}")
+            prefixes+=("$m")
         done
     fi
-    if "$probe" "$url"; then
-        printf '%s' "$url"
-        return 0
+    race_probe "$probe" "${cands[@]}" || return 1
+    url_prefix="${prefixes[$race_winner]}"
+    if [[ -n "$url_prefix" ]]; then
+        use_cdn=true
+    else
+        use_cdn=false
     fi
-    for m in "${MIRRORS[@]}"; do
-        cand="${m}/${url}"
-        if "$probe" "$cand"; then
-            url_prefix="$m"
-            printf '%s' "$cand"
-            return 0
-        fi
-    done
-    return 1
+    resolved_url="${cands[$race_winner]}"
 }
 
 # 实测下载速度（KB/s），返回 0 表示不可用。
@@ -708,7 +780,8 @@ measure_speed() { # $1=url
 # 按实测速度选源：直连够快就走直连，否则与镜像比速度取最快。
 # 解决"GitHub 直连可用但很慢"的场景 —— 仅判断可达性会误选慢速直连。
 pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
-    local sample="$1" d s m best="" best_speed=0
+    local sample="$1" d s m best="" best_speed=0 tmpdir i
+    local -a pids=()
 
     log_info "正在测速以选择下载源..."
     d=$(measure_speed "$sample")
@@ -716,24 +789,50 @@ pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
     if (( d >= 512 )); then
         use_cdn=false
         url_prefix=""
+        source_decided=1
+        source_decided_at="$SECONDS"
         log_info "直连速度 ${d} KB/s，使用直连"
         return 0
     fi
 
+    # 直连不够快时两个镜像并行测速：串行最坏要等 2×4 秒超时，并行只等较慢者。
+    # 并行测速会分摊带宽，绝对值偏低，但镜像之间的相对快慢仍可比。
     best_speed="$d"
-    for m in "${MIRRORS[@]}"; do
-        s=$(measure_speed "${m}/${sample}")
-        if (( s > best_speed )); then
-            best_speed="$s"
-            best="$m"
-        fi
-    done
+    tmpdir=$(mktemp -d 2>/dev/null) || tmpdir=""
+    if [[ -n "$tmpdir" ]]; then
+        tmp_files+=("$tmpdir")
+        for i in "${!MIRRORS[@]}"; do
+            ( measure_speed "${MIRRORS[$i]}/${sample}" >"${tmpdir}/${i}" ) \
+                </dev/null 2>/dev/null 9>&- &
+            pids+=("$!")
+        done
+        for i in "${!MIRRORS[@]}"; do
+            wait "${pids[$i]}" 2>/dev/null || true
+            s=$(cat "${tmpdir}/${i}" 2>/dev/null || true)
+            [[ "$s" =~ ^[0-9]+$ ]] || s=0
+            if (( s > best_speed )); then
+                best_speed="$s"
+                best="${MIRRORS[$i]}"
+            fi
+        done
+        rm -rf -- "$tmpdir"
+    else
+        for m in "${MIRRORS[@]}"; do
+            s=$(measure_speed "${m}/${sample}")
+            if (( s > best_speed )); then
+                best_speed="$s"
+                best="$m"
+            fi
+        done
+    fi
 
     if (( best_speed == 0 )); then
         log_error "直连与镜像均不可用，请检查网络"
         return 1
     fi
 
+    source_decided=1
+    source_decided_at="$SECONDS"
     if [[ -n "$best" ]]; then
         url_prefix="$best"
         use_cdn=true
@@ -755,41 +854,56 @@ fetch_to() { # $1=url $2=输出文件
 # 统一下载：.part 临时文件 + 成功才 mv，直连失败自动换镜像重试。
 # $4=探测函数，大资产（二进制、面板包）必须传 probe_asset，避免全量 GET 探测拖慢或误判。
 download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
-    local url="$1" dest="$2" desc="${3:-文件}" probe="${4:-probe_url}" resolved m
+    local url="$1" dest="$2" desc="${3:-文件}" probe="${4:-probe_url}"
+    local resolved attempt m
+    local -a attempts=()
 
     # 登记 .part，中断时由 cleanup 一并清理，避免残留半截文件
     tmp_files+=("${dest}.part")
 
-    if ! resolved=$(resolve_url "$url" "$probe"); then
+    if ! resolve_url "$url" "$probe"; then
         log_error "${desc}地址解析失败：${url}"
         return 1
     fi
-    log_debug "下载地址：${desc} <- ${resolved}"
+    resolved="$resolved_url"
 
-    if fetch_to "$resolved" "${dest}.part"; then
-        if mv -f -- "${dest}.part" "$dest"; then
-            return 0
-        fi
-        log_error "${desc}下载完成但移动到目标位置失败：${dest}"
-        return 1
-    fi
-
-    # 测速选中直连但实际拉不动时，改用镜像兜底
+    # 首选源实际拉不动时依次换备用源：直连与各镜像都试一遍，
+    # 成功后把结论记为本轮已验证，后续文件直接复用、不再探测。
+    attempts+=("$resolved")
+    [[ "$resolved" == "$url" ]] || attempts+=("$url")
     for m in "${MIRRORS[@]}"; do
-        [[ "$resolved" == "${m}/"* ]] && continue
-        log_warn "${desc}直连失败，改用镜像 ${m} 重试"
-        if fetch_to "${m}/${url}" "${dest}.part"; then
+        [[ "${m}/${url}" == "$resolved" ]] || attempts+=("${m}/${url}")
+    done
+
+    for attempt in "${attempts[@]}"; do
+        if [[ "$attempt" != "$resolved" ]]; then
+            log_warn "${desc}改用备用源重试"
+        fi
+        log_debug "下载地址：${desc} <- ${attempt}"
+        if fetch_to "$attempt" "${dest}.part"; then
             if ! mv -f -- "${dest}.part" "$dest"; then
                 log_error "${desc}下载完成但移动到目标位置失败：${dest}"
                 return 1
             fi
-            url_prefix="$m"
-            use_cdn=true
-            log_success "${desc}已通过镜像下载完成"
+            url_prefix=""
+            use_cdn=false
+            for m in "${MIRRORS[@]}"; do
+                if [[ "$attempt" == "${m}/${url}" ]]; then
+                    url_prefix="$m"
+                    use_cdn=true
+                    break
+                fi
+            done
+            source_decided=1
+            source_decided_at="$SECONDS"
+            if [[ "$attempt" != "$resolved" ]]; then
+                log_success "${desc}已通过备用源下载完成"
+            fi
             return 0
         fi
     done
 
+    source_decided=0
     rm -f -- "${dest}.part"
     log_error "${desc}下载失败"
     return 1
@@ -848,11 +962,11 @@ channel_name() { # $1=通道 → 显示名
 
 # 获取测试版版本号。
 fetch_alpha_version() { # --fail + 格式校验
-    local v resolved
-    if ! resolved=$(resolve_url "$MIHOMO_VERSION_URL"); then
+    local v
+    if ! resolve_url "$MIHOMO_VERSION_URL"; then
         return 1
     fi
-    v=$(http_get "$resolved" 10 30) || return 1
+    v=$(http_get "$resolved_url" 10 30) || return 1
     v=$(printf '%s' "$v" | tr -d '[:space:]')
     if ! valid_version "$v"; then
         log_error "获取到的版本号格式异常：${v:-<空>}"
@@ -952,10 +1066,9 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
         sums_url="${MIHOMO_RELEASE}/Prerelease-Alpha/checksums.txt"
         sums=$(http_get "$sums_url" 8 30 2>/dev/null || true)
         if [[ -z "$sums" ]]; then
-            local resolved
-            if resolved=$(resolve_url "$sums_url" 2>/dev/null); then
-                sums=$(http_get "$resolved" 8 30 2>/dev/null || true)
-                if [[ -n "$sums" && "$resolved" != "$sums_url" ]]; then
+            if resolve_url "$sums_url" 2>/dev/null; then
+                sums=$(http_get "$resolved_url" 8 30 2>/dev/null || true)
+                if [[ -n "$sums" && "$resolved_url" != "$sums_url" ]]; then
                     log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
                 fi
             fi
@@ -1004,6 +1117,10 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
 # （mihomo 的 Meta 网卡），直接使用会得到无法访问面板的错误 IP。
 detect_network_info() {
     local iface cidr
+    # 菜单每次重绘都会调用：10 秒内复用上次结果，避免重复 ip 枚举
+    if [[ -n "$ipv4" ]] && (( SECONDS - network_info_at < 10 )); then
+        return 0
+    fi
 
     ipv4=""
     while read -r iface cidr; do
@@ -1035,6 +1152,7 @@ detect_network_info() {
         ipv6="${cidr%%/*}"
         break
     done < <(ip -o -6 addr show scope global 2>/dev/null | awk '{print $2, $4}')
+    network_info_at="$SECONDS"
 }
 
 # 校验 mihomo 是否已安装。
@@ -1081,7 +1199,7 @@ show_status() {
             systemd)
                 local run_out
                 run_out=$(systemctl is-active mihomo 2>/dev/null || true)
-                if service_is_active; then
+                if [[ "$run_out" == "active" ]]; then
                     run_status="${COLOR_GREEN}运行中${COLOR_RESET}"
                 elif [[ "$run_out" == "failed" ]]; then
                     run_status="${COLOR_RED}异常${COLOR_RESET}"
@@ -1212,7 +1330,6 @@ service_action() { # $1=start|stop|restart|enable|disable
     fi
 
     log_info "正在${text}，请等待..."
-    sleep 1
     # 直接判断命令返回码，不再依赖 $?（set -e 下不可达）
     if ! service_do "$action"; then
         log_error "${text}失败"
@@ -1642,7 +1759,6 @@ apply_config() { # $1=备份路径
         fi
         return 1
     fi
-    sleep 1
     if ! wait_active 10; then
         log_error "服务未处于运行状态"
         log_error "排查：$(log_view_cmd)"
@@ -2631,7 +2747,6 @@ download_and_install() { # $1=alpha|stable $2=已查到的版本号（可选）
         service_do start >/dev/null 2>&1 || true
         return 1
     fi
-    sleep 1
     if ! wait_active 10; then
         log_error "新版本未正常运行，正在回滚"
         rollback_binary "$bak" || true
@@ -2926,7 +3041,6 @@ uninstall_mihomo() {
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi
 
-    sleep 1
     if (( failures == 0 )) && [[ ! -d "$ROOT_DIR" && ! -d "$old" ]]; then
         log_success "mihomo 卸载完成"
         printf '\n%s\n' "后续清理（如需）："
@@ -3217,10 +3331,9 @@ update_shell() {
         return 1
     fi
 
-    # 覆盖后旧代码仍在内存中，等待 3 秒缓冲，随后直接用新脚本替换当前进程；
+    # 覆盖后旧代码仍在内存中，随后直接用新脚本替换当前进程；
     # 否则菜单、函数与版本号会新旧混跑，行为不可预期。
-    log_info "3 秒后自动运行新版本..."
-    sleep 3
+    log_info "正在运行新版本..."
 
     # exec 不会触发 EXIT Trap，先手动回收本次创建的临时目录，避免遗留。
     # Trap 本身不解除：万一 exec 失败，接下来退出时仍能正常收尾。
