@@ -2260,7 +2260,7 @@ install_webui() {
     local tmpdir="${ROOT_DIR}/.webui-tmp"
     local stage="${ROOT_DIR}/.ui-new" old_ui="${ROOT_DIR}/.ui-old"
     local -a dirs=()
-    local listing entry
+    local listing entry details
 
     log_info "开始下载管理面板..."
     download_file "$WEBUI_URL" "$zip" "管理面板" probe_asset || return 1
@@ -2284,7 +2284,8 @@ install_webui() {
                 ;;
         esac
     done <<<"$listing"
-    if unzip -Z -l "$zip" 2>/dev/null | grep -q '^l'; then
+    details=$(unzip -Z -l "$zip" 2>/dev/null) || details=""
+    if grep -q '^l' <<<"$details"; then
         rm -f -- "$zip"
         log_error "面板压缩包含符号链接条目，已放弃安装"
         return 1

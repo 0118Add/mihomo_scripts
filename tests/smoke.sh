@@ -261,7 +261,7 @@ else
 fi
 
 # 非交互安装无法输入订阅：分支内必须是 ans="n"，否则 read 遇 EOF 会 exit 130 中断安装。
-if grep -B3 '非交互环境，仅安装默认配置' "${ROOT_DIR}/install.sh" | grep -q 'ans="n"'; then
+if grep -q 'ans="n"' <<<"$(grep -B3 '非交互环境，仅安装默认配置' "${ROOT_DIR}/install.sh")"; then
     ok '非交互安装默认只装默认配置（ans="n"）'
 else
     bad '非交互安装仍可能进入订阅输入（未见 ans="n"）'
@@ -324,7 +324,7 @@ for f in "${FILES[@]}"; do
         bad "${f} 仍有硬编码 journalctl 提示（出现 ${hits} 次）"
     fi
 done
-if grep -v '^[[:space:]]*#' "${ROOT_DIR}/install.sh" | grep -q 'systemctl restart mihomo'; then
+if grep -q 'systemctl restart mihomo' <<<"$(grep -v '^[[:space:]]*#' "${ROOT_DIR}/install.sh")"; then
     bad 'install.sh 仍提示 systemctl restart mihomo（OpenRC 下无效）'
 else
     ok 'install.sh 未硬编码 systemctl 重启命令'
@@ -419,14 +419,14 @@ for f in "${FILES[@]}"; do
 done
 
 # A6：BusyBox wget 不认 --max-redirect。
-if grep -h -vE '^[[:space:]]*#' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh" | grep -c -- '--max-redirect' | grep -qv '^0$'; then
+if grep -q -- '--max-redirect' <<<"$(grep -h -vE '^[[:space:]]*#' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh")"; then
     bad 'http_redirect 又用了 --max-redirect（BusyBox wget 不认）'
 else
     ok 'http_redirect 不用 --max-redirect'
 fi
 
 # A3：wait_active 必须连续多次 active 才算成功。
-if fn_body "${ROOT_DIR}/mihomo.sh" wait_active | grep -q 'ok >= need'; then
+if grep -q 'ok >= need' <<<"$(fn_body "${ROOT_DIR}/mihomo.sh" wait_active)"; then
     ok 'wait_active 连续多次 active 才算成功'
 else
     bad 'wait_active 退回"看到一次 active 就算成功"'
