@@ -119,17 +119,17 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# 只要带时间字段的文件，修改时 date 必须同步更新为修改完成时间：
-# install.sh / mihomo.sh / config.yaml 三份一致、格式正确，且日期不早于
-# CHANGELOG 最新版本日期（防升版写了日志却忘记改 date）。
+# 只动修改过的文件：带时间字段的文件被修改时，date 同步更新为修改完成时间。
+# install.sh 与 mihomo.sh 是同步组（版本号必须一致），任一修改两份一起升版、一起改 date；
+# config.yaml 不在同步组，只在它自身被修改时更新 date，这里只校验格式。
 header_date() { awk '/^# date[[:space:]]*:/ { sub(/^# date[[:space:]]*:[[:space:]]*/, ""); print; exit }' "$1"; }
 date_install="$(header_date "${ROOT_DIR}/install.sh")"
 date_mihomo="$(header_date "${ROOT_DIR}/mihomo.sh")"
 date_config="$(header_date "${ROOT_DIR}/config.yaml")"
 changelog_date="$(awk '/^## \[/ { print $NF; exit }' "${ROOT_DIR}/CHANGELOG.md")"
 if [[ "$date_install" == "$date_mihomo" \
-    && "$date_install" == "$date_config" \
     && "$date_install" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ \
+    && "$date_config" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ \
     && ! "${date_install:0:10}" < "$changelog_date" ]]; then
     ok "文件头 date 已同步更新：${date_install}"
 else
