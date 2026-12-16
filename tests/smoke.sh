@@ -119,18 +119,21 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# 文件头 date 必须随升版更新：两份一致、格式正确，且日期不早于
+# 只要带时间字段的文件，修改时 date 必须同步更新为修改完成时间：
+# install.sh / mihomo.sh / config.yaml 三份一致、格式正确，且日期不早于
 # CHANGELOG 最新版本日期（防升版写了日志却忘记改 date）。
 header_date() { awk '/^# date[[:space:]]*:/ { sub(/^# date[[:space:]]*:[[:space:]]*/, ""); print; exit }' "$1"; }
 date_install="$(header_date "${ROOT_DIR}/install.sh")"
 date_mihomo="$(header_date "${ROOT_DIR}/mihomo.sh")"
+date_config="$(header_date "${ROOT_DIR}/config.yaml")"
 changelog_date="$(awk '/^## \[/ { print $NF; exit }' "${ROOT_DIR}/CHANGELOG.md")"
 if [[ "$date_install" == "$date_mihomo" \
+    && "$date_install" == "$date_config" \
     && "$date_install" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ \
     && ! "${date_install:0:10}" < "$changelog_date" ]]; then
-    ok "文件头 date 已更新：${date_install}"
+    ok "文件头 date 已同步更新：${date_install}"
 else
-    bad "文件头 date 异常（install.sh=${date_install} mihomo.sh=${date_mihomo} CHANGELOG=${changelog_date}）"
+    bad "文件头 date 异常（install.sh=${date_install} mihomo.sh=${date_mihomo} config.yaml=${date_config} CHANGELOG=${changelog_date}）"
 fi
 
 # ---------- 6. 固定 main 来源 ----------
