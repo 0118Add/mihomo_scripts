@@ -5,7 +5,7 @@
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
 # date   : 2026-12-04 08:49:56
 # author : ChatGPT JK789
-# ver    : 2.6.17
+# ver    : 2.6.18
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.17"
+readonly SCRIPT_VERSION="2.6.18"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -3197,12 +3197,13 @@ extract_header_version() {
     printf '%s\n' "$header_version"
 }
 
-# 取得仓库默认分支当前的提交 SHA，用于把下载地址锁定到不可变制品。
+# 取得仓库 main 分支当前的提交 SHA，用于把下载地址锁定到不可变制品。
 # 参数：$1 表示 OWNER/REPO 形式的仓库标识。
 # 输出：40 位十六进制提交 SHA。
-# 返回：依赖缺失、网络失败、接口限流或响应非法时返回非 0。
+# 返回：网络失败或响应非法时返回非 0。
 fetch_pinned_commit() {
     local repository="${1:-}"
+    local refs_url
     local api_url
     local response
     local commit_sha
@@ -3210,9 +3211,26 @@ fetch_pinned_commit() {
     if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
         return 1
     fi
-    command_exists curl || return 1
-    command_exists jq || return 1
 
+    # 首选 Git 智能 HTTP 的 info/refs：走 github.com 本体，不占 api.github.com
+    # 未认证限额（60 次/小时/IP，共享出口 IP 很容易被别人用满而返回 403），
+    # 也不依赖 jq/git，curl 或 wget 任一即可。响应是 pkt-line 格式，
+    # 每行带 4 位长度前缀，HEAD 行后有 NUL 分隔的能力列表，
+    # 先把 NUL 换成换行再匹配 main 行；长度前缀与 SHA 同为十六进制字符，
+    # 靠「40 位 + 空格 + refs/heads/main」锚定，匹配到的恰好是 SHA 本身。
+    refs_url="https://github.com/${repository}.git/info/refs?service=git-upload-pack"
+    commit_sha="$(http_get "$refs_url" 10 30 \
+        | tr '\0' '\n' \
+        | grep -oE '[0-9a-f]{40} refs/heads/main' \
+        | head -n 1 \
+        | cut -d' ' -f1)" || commit_sha=""
+    if [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        printf '%s\n' "$commit_sha"
+        return 0
+    fi
+
+    # 兜底：github.com 不可达但 api.github.com 可达时仍走旧接口（需要 jq 解析）。
+    command_exists jq || return 1
     api_url="https://api.github.com/repos/${repository}/commits/main"
     if ! response="$(http_get "$api_url" 10 30)"; then
         return 1
@@ -3254,7 +3272,7 @@ update_shell() {
         log_info "已锁定远端提交：${pinned_commit}"
     else
         source_url="$SHELL_URL"
-        log_warn "无法锁定远端提交（接口不可达或缺少 jq），改用分支地址下载，本次制品不可复现"
+        log_warn "无法锁定远端提交（GitHub 不可达），改用分支地址下载，本次制品不可复现"
     fi
 
     if ! download_file "$source_url" "$candidate_file" "管理脚本"; then

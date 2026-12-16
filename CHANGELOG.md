@@ -1,5 +1,16 @@
 # 更新日志
 
+## [2.6.18] - 2026-12-16
+
+### 修复
+
+- 管理脚本自更新锁定远端提交改走 Git 智能 HTTP 的 `info/refs`（github.com 本体），不再首选 `api.github.com`：未认证 API 限额只有 60 次/小时/IP，共享出口 IP 被用满即返回 403，旧实现因此频繁告警「无法锁定远端提交」并降级为分支地址下载。新路径不占 API 限额，也不依赖 jq/git，curl 或 wget 任一即可；`api.github.com` 保留为 github.com 不可达时的兜底。两条路都失败时仍按原样降级到分支地址，不阻断更新检查。
+
+### 测试
+
+- Bash 语法检查（`bash -n`）通过，ShellCheck 0 告警，`tests/smoke.sh` 全部通过（含新增第 15 节：info/refs 锁定且不请求 API、API 兜底、失败不误锁）。
+- 实测当前出口 IP 的 `api.github.com` 已返回 403 限流时，`info/refs` 仍能取到 main 的提交 SHA。
+
 ## [2.6.17] - 2026-12-15
 
 ### 优化

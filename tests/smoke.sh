@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/14 根目录资源'
+title '1/15 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/14 目录结构（根目录单一来源）'
+title '2/15 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/14 bash 语法'
+title '3/15 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/14 行尾必须为 LF'
+title '4/15 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/14 版本号一致性'
+title '5/15 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -120,7 +120,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/14 固定 main 来源（无脚本通道）'
+title '6/15 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -168,7 +168,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/14 mihomo 内核通道 stable / alpha 保留'
+title '7/15 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -200,7 +200,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/14 可执行位 / shellcheck'
+title '8/15 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -234,9 +234,9 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/14 OpenRC 日志转发 ----------
+# ---------- 9/15 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/14 OpenRC 日志转发'
+title '9/15 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
@@ -244,9 +244,9 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/14 关键路径回归 ----------
+# ---------- 10/15 关键路径回归 ----------
 # 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
-title '10/14 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+title '10/15 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
 fn_body() { # $1=文件 $2=函数名
@@ -373,8 +373,8 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/14 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
-title '11/14 修复回归（2.6.12 的 A/B 修复）'
+# ---------- 11/15 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/15 修复回归（2.6.12 的 A/B 修复）'
 
 # 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
 # fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
@@ -443,9 +443,9 @@ else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
 
-# ---------- 12/14 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
+# ---------- 12/15 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
 # 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
-title '12/14 修复回归（2.6.14）'
+title '12/15 修复回归（2.6.14）'
 tmp_dir="$(mktemp -d)"
 harness="${tmp_dir}/harness.sh"
 {
@@ -617,8 +617,8 @@ fi
 rm -rf -- "$tmp_dir"
 
 
-# ---------- 13/14 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
-title '13/14 修复回归（2.6.15）'
+# ---------- 13/15 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
+title '13/15 修复回归（2.6.15）'
 tmp13="$(mktemp -d)"
 harness13="${tmp13}/harness.sh"
 {
@@ -758,8 +758,8 @@ else
     bad 'config.yaml 规则锚点缺 proxy: 默认'
 fi
 
-# ---------- 14/14 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
-title '14/14 性能回归（并行探测与选源复用）'
+# ---------- 14/15 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
+title '14/15 性能回归（并行探测与选源复用）'
 tmp14="$(mktemp -d)"
 harness14="${tmp14}/harness.sh"
 {
@@ -840,6 +840,73 @@ else
     bad "下载备用源切换异常（输出：${perf_out}）"
 fi
 rm -rf -- "$tmp14"
+
+# ---------- 15/15 修复回归（2.6.18：自更新锁定提交不占 GitHub API 限额） ----------
+title '15/15 修复回归（2.6.18）'
+tmp15="$(mktemp -d)"
+harness15="${tmp15}/harness.sh"
+{
+    printf '%s\n' "command_exists() { command -v \"\$1\" >/dev/null 2>&1; }"
+    fn_body "${ROOT_DIR}/mihomo.sh" fetch_pinned_commit
+} >"$harness15"
+pin_sha='0123456789abcdef0123456789abcdef01234567'
+
+# info/refs 正常时直接锁定，且不请求 api.github.com（未认证限额 60 次/小时/IP，
+# 共享出口被用满即 403，是旧实现频繁告警的根源）
+pin_out="$(PIN_SHA="$pin_sha" PIN_URLS="${tmp15}/urls" bash -c '
+    source "$1"
+    http_get() {
+        printf "%s\n" "$1" >>"$PIN_URLS"
+        case "$1" in
+            *"/info/refs?service=git-upload-pack")
+                printf "001e# service=git-upload-pack\n000000a8%s HEAD\000multi_ack thin-pack\n003f%s refs/heads/main\n0000" "$PIN_SHA" "$PIN_SHA"
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    fetch_pinned_commit "Abcd789JK/mihomo_scripts"
+' _ "$harness15" 2>/dev/null)" || pin_out=""
+if [[ "$pin_out" == "$pin_sha" ]] && ! grep -q 'api.github.com' "${tmp15}/urls"; then
+    ok 'fetch_pinned_commit 经 info/refs 锁定提交（不占 API 限额）'
+else
+    bad "fetch_pinned_commit info/refs 路径异常（输出：${pin_out}）"
+fi
+
+# info/refs 不可达时仍可用 api.github.com 兜底（需要 jq，缺失则跳过此项）
+if command -v jq >/dev/null 2>&1; then
+    pin_out="$(PIN_SHA="$pin_sha" bash -c '
+        source "$1"
+        http_get() {
+            case "$1" in
+                *"api.github.com"*) printf "{\"sha\":\"%s\"}\n" "$PIN_SHA" ;;
+                *) return 1 ;;
+            esac
+        }
+        fetch_pinned_commit "Abcd789JK/mihomo_scripts"
+    ' _ "$harness15" 2>/dev/null)" || pin_out=""
+    if [[ "$pin_out" == "$pin_sha" ]]; then
+        ok 'fetch_pinned_commit 在 info/refs 不可达时走 API 兜底'
+    else
+        bad "fetch_pinned_commit API 兜底异常（输出：${pin_out}）"
+    fi
+else
+    warn '本机缺少 jq，跳过 fetch_pinned_commit API 兜底检查'
+fi
+
+# 两条路都失败、或仓库标识非法时返回非 0 且不输出，调用方才会降级到分支地址
+pin_bad=0
+bash -c 'source "$1"; http_get() { return 1; }; fetch_pinned_commit "Abcd789JK/mihomo_scripts"' \
+    _ "$harness15" >/dev/null 2>&1 && pin_bad=1
+bash -c 'source "$1"; http_get() { printf "garbage\n"; }; fetch_pinned_commit "Abcd789JK/mihomo_scripts"' \
+    _ "$harness15" >/dev/null 2>&1 && pin_bad=1
+bash -c 'source "$1"; http_get() { return 99; }; fetch_pinned_commit "../etc"' \
+    _ "$harness15" >/dev/null 2>&1 && pin_bad=1
+if (( pin_bad == 0 )); then
+    ok 'fetch_pinned_commit 失败时返回非 0（不误锁）'
+else
+    bad 'fetch_pinned_commit 失败路径异常'
+fi
+rm -rf -- "$tmp15"
 
 # ---------- 汇总 ----------
 printf '\n'
