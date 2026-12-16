@@ -51,8 +51,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 发版前置检查：与 CI 同标准（smoke + ShellCheck 阻塞），红了不建 Tag/Release。
+  # CI 的 required check 只拦 PR 合并，拦不住 push main 触发的本工作流，故在此复跑。
+  # 检出目标与发版一致：push 验触发提交，retry 验 main，backfill 验目标 Tag。
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || (inputs.mode == 'backfill' && inputs.tag || 'main') }}
+
+      - name: 运行静态自检
+        run: bash tests/smoke.sh
+
+      - name: 安装 shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck
+
+      - name: 检查全部脚本
+        run: |
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 -r shellcheck -S warning -x
+
   release:
     name: publish release
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码（含全部历史与 Tag）

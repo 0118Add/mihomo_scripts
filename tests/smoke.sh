@@ -39,7 +39,7 @@ read_versions() { # $1=文件
 
 # ---------- 1. 根目录资源 ----------
 # install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
-title '1/15 根目录资源'
+title '1/16 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
         bad "缺少 ${a}"
@@ -54,7 +54,7 @@ for a in "${ASSETS[@]}"; do
 done
 
 # ---------- 2. 目录结构 ----------
-title '2/15 目录结构（根目录单一来源）'
+title '2/16 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
         ok "存在 ${f}"
@@ -71,7 +71,7 @@ for d in mihomo mihomo_beta tools; do
 done
 
 # ---------- 3. 语法 ----------
-title '3/15 bash 语法'
+title '3/16 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if bash -n "${ROOT_DIR}/${f}" 2>/dev/null; then
@@ -82,7 +82,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 4. 行尾 ----------
-title '4/15 行尾必须为 LF'
+title '4/16 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ "$(tr -cd '\r' < "${ROOT_DIR}/${f}" | wc -c | tr -d ' ')" -eq 0 ]]; then
@@ -93,7 +93,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 5. 版本号 ----------
-title '5/15 版本号一致性'
+title '5/16 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
 for f in "${FILES[@]}"; do
@@ -137,7 +137,7 @@ else
 fi
 
 # ---------- 6. 固定 main 来源 ----------
-title '6/15 固定 main 来源（无脚本通道）'
+title '6/16 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
 
@@ -185,7 +185,7 @@ else
 fi
 
 # ---------- 7. 内核通道保留 ----------
-title '7/15 mihomo 内核通道 stable / alpha 保留'
+title '7/16 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if grep -q 'channel_name()' "${ROOT_DIR}/${f}"; then
@@ -217,7 +217,7 @@ for f in "${FILES[@]}"; do
 done
 
 # ---------- 8. 可执行位与 shellcheck ----------
-title '8/15 可执行位 / shellcheck'
+title '8/16 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
     if [[ -x "${ROOT_DIR}/${f}" ]]; then
@@ -251,9 +251,9 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/15 OpenRC 日志转发 ----------
+# ---------- 9/16 OpenRC 日志转发 ----------
 # supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
-title '9/15 OpenRC 日志转发'
+title '9/16 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
     ok 'mihomo.openrc 已把 stdout / stderr 转发到 syslog'
@@ -261,9 +261,9 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/15 关键路径回归 ----------
+# ---------- 10/16 关键路径回归 ----------
 # 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
-title '10/15 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
+title '10/16 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
 fn_body() { # $1=文件 $2=函数名
@@ -390,8 +390,8 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/15 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
-title '11/15 修复回归（2.6.12 的 A/B 修复）'
+# ---------- 11/16 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+title '11/16 修复回归（2.6.12 的 A/B 修复）'
 
 # 共用函数必须两份一致（白名单：main 与四个有意不同的函数）。
 # fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
@@ -460,9 +460,9 @@ else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
 
-# ---------- 12/15 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
+# ---------- 12/16 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
 # 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
-title '12/15 修复回归（2.6.14）'
+title '12/16 修复回归（2.6.14）'
 tmp_dir="$(mktemp -d)"
 harness="${tmp_dir}/harness.sh"
 {
@@ -634,8 +634,8 @@ fi
 rm -rf -- "$tmp_dir"
 
 
-# ---------- 13/15 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
-title '13/15 修复回归（2.6.15）'
+# ---------- 13/16 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
+title '13/16 修复回归（2.6.15）'
 tmp13="$(mktemp -d)"
 harness13="${tmp13}/harness.sh"
 {
@@ -775,8 +775,8 @@ else
     bad 'config.yaml 规则锚点缺 proxy: 默认'
 fi
 
-# ---------- 14/15 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
-title '14/15 性能回归（并行探测与选源复用）'
+# ---------- 14/16 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
+title '14/16 性能回归（并行探测与选源复用）'
 tmp14="$(mktemp -d)"
 harness14="${tmp14}/harness.sh"
 {
@@ -858,8 +858,8 @@ else
 fi
 rm -rf -- "$tmp14"
 
-# ---------- 15/15 修复回归（2.6.18：自更新锁定提交不占 GitHub API 限额） ----------
-title '15/15 修复回归（2.6.18）'
+# ---------- 15/16 修复回归（2.6.18：自更新锁定提交不占 GitHub API 限额） ----------
+title '15/16 修复回归（2.6.18）'
 tmp15="$(mktemp -d)"
 harness15="${tmp15}/harness.sh"
 {
@@ -924,6 +924,146 @@ else
     bad 'fetch_pinned_commit 失败路径异常'
 fi
 rm -rf -- "$tmp15"
+
+# ---------- 16/16 修复回归（2.6.21：选源失效 / 锁定锚定 / 发版前置检查 / 死代码） ----------
+title '16/16 修复回归（2.6.21）'
+tmp16="$(mktemp -d)"
+harness16="${tmp16}/harness.sh"
+{
+    printf '%s\n' 'log_info() { :; }' 'log_warn() { :; }' 'log_error() { :; }' 'log_success() { :; }'
+    printf '%s\n' 'MIRRORS=("https://m1" "https://m2")' 'PROBE_TARGETS=("https://t1")'
+    printf '%s\n' 'MIHOMO_VERSION_URL="https://example.com/version.txt"'
+    printf '%s\n' 'use_cdn=false' 'url_prefix=""' 'resolved_url=""' 'race_winner=-1' 'source_decided=0' 'source_decided_at=-600' 'tmp_files=()'
+    printf '%s\n' 'command_exists() { command -v "$1" >/dev/null 2>&1; }'
+    fn_body "${ROOT_DIR}/mihomo.sh" stop_job_tree
+    fn_body "${ROOT_DIR}/mihomo.sh" race_probe
+    fn_body "${ROOT_DIR}/mihomo.sh" check_network
+    fn_body "${ROOT_DIR}/mihomo.sh" resolve_url
+    fn_body "${ROOT_DIR}/mihomo.sh" valid_version
+    fn_body "${ROOT_DIR}/mihomo.sh" fetch_alpha_version
+    fn_body "${ROOT_DIR}/mihomo.sh" fetch_pinned_commit
+    fn_body "${ROOT_DIR}/mihomo.sh" wait_active
+} >"$harness16"
+
+# check_network 重新探测后，旧选源结论必须失效，否则 resolve_url 仍走旧镜像
+out16="$(bash -c '
+    source "$1"
+    probe_url() { return 0; }
+    source_decided=1; source_decided_at=$SECONDS; url_prefix="https://m1"; use_cdn=true
+    check_network
+    printf "decided=%s prefix=%s cdn=%s\n" "$source_decided" "${url_prefix:-none}" "$use_cdn"
+' _ "$harness16" 2>/dev/null)" || out16=""
+if [[ "$out16" == "decided=0 prefix=none cdn=false" ]]; then
+    ok 'check_network 清除旧选源结论'
+else
+    bad "check_network 未清旧选源（输出：${out16}）"
+fi
+
+# 复用的镜像失效时，fetch_alpha_version 应清结论换源重试，而不是直接报失败
+out16="$(bash -c '
+    source "$1"
+    probe_url() { case "$1" in https://m1/*|https://m2/*) return 1 ;; *) return 0 ;; esac; }
+    http_get() { case "$1" in https://m1/*) return 1 ;; *) printf "alpha-abc123" ;; esac; }
+    source_decided=1; source_decided_at=$SECONDS; url_prefix="https://m1"; use_cdn=true
+    fetch_alpha_version
+' _ "$harness16" 2>/dev/null)" || out16=""
+if [[ "$out16" == "alpha-abc123" ]]; then
+    ok 'fetch_alpha_version 复用源失效时换源重试'
+else
+    bad "fetch_alpha_version 未换源重试（输出：${out16}）"
+fi
+
+# 只有 maintenance 分支时不得误锁；多 main-* 分支 + pipefail 时不得丢已抓到的 SHA
+pin16='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+out16="$(PIN_SHA="$pin16" bash -c '
+    set -o pipefail
+    source "$1"
+    http_get() {
+        case "$1" in
+            *"/info/refs"*) printf "003f%s refs/heads/maintenance\n" "$PIN_SHA" ;;
+            *) return 1 ;;
+        esac
+    }
+    fetch_pinned_commit "Abcd789JK/mihomo_scripts"
+' _ "$harness16" 2>/dev/null)" || out16=""
+if [[ -z "$out16" ]]; then
+    ok 'fetch_pinned_commit 不误锁 maintenance 分支'
+else
+    bad "fetch_pinned_commit 误锁 maintenance（输出：${out16}）"
+fi
+out16="$(PIN_SHA="$pin16" bash -c '
+    set -o pipefail
+    source "$1"
+    http_get() {
+        case "$1" in
+            *"/info/refs"*)
+                printf "003f%s refs/heads/main\n" "$PIN_SHA"
+                i=0; while (( i < 5000 )); do printf "0045%s refs/heads/main-%s\n" "$PIN_SHA" "$i"; i=$((i + 1)); done
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    fetch_pinned_commit "Abcd789JK/mihomo_scripts"
+' _ "$harness16" 2>/dev/null)" || out16=""
+if [[ "$out16" == "$pin16" ]]; then
+    ok 'fetch_pinned_commit 多分支 pipefail 下不丢 SHA'
+else
+    bad "fetch_pinned_commit 多分支异常（输出：${out16}）"
+fi
+
+# wait_active 在不支持小数 sleep 的环境应退回 sleep 1，而不是空转误判
+out16="$(bash -c '
+    source "$1"
+    service_is_active() { return 1; }
+    sleep() { case "$1" in 0.2) return 1 ;; *) printf "fallback\n"; return 0 ;; esac; }
+    wait_active 1 || true
+' _ "$harness16" 2>/dev/null)" || out16=""
+if grep -q fallback <<<"$out16"; then
+    ok 'wait_active 小数 sleep 不支持时有兜底'
+else
+    bad 'wait_active 无 sleep 兜底'
+fi
+
+# unzip 警告退出时清单必须保留，符号链接预检不能被绕过
+if grep -Fq 'details=$(unzip -Z -l "$zip" 2>/dev/null) || true' "${ROOT_DIR}/install.sh"; then
+    ok 'unzip 警告退出时保留条目清单'
+else
+    bad 'unzip 警告退出仍丢弃条目清单'
+fi
+
+# mihomo.sh 不应保留从不调用的 install_webui 死代码与仅它用的 WEBUI_URL
+if ! grep -q '^install_webui()' "${ROOT_DIR}/mihomo.sh" \
+    && ! grep -q 'WEBUI_URL' "${ROOT_DIR}/mihomo.sh" \
+    && grep -q '^install_webui()' "${ROOT_DIR}/install.sh"; then
+    ok 'mihomo.sh 无 install_webui 死代码'
+else
+    bad 'mihomo.sh 仍有 install_webui 死代码'
+fi
+
+# release 必须先过 verify（smoke + shellcheck），不能带着红 CI 发版。
+# 按 job 结构断言（needs 关系、verify 内含两项检查、无 continue-on-error 放行），
+# 只 grep 字符串会假通过。
+if awk '
+    /^jobs:/ { injobs = 1; next }
+    injobs && /^  [a-z-]+:/ { job = $1; sub(/:/, "", job) }
+    injobs && job == "verify" && /bash tests\/smoke\.sh/ { smoke = 1 }
+    injobs && job == "verify" && /shellcheck -S warning/ { sc = 1 }
+    injobs && job == "release" && /^    needs: verify$/ { needs = 1 }
+    /continue-on-error/ { coe = 1 }
+    END { exit !(smoke && sc && needs && !coe) }
+' "${ROOT_DIR}/.github/workflows/release.yml"; then
+    ok 'release 发版前先过 smoke + shellcheck'
+else
+    bad 'release 未设置发版前置检查'
+fi
+# curl 下载与探测限制重定向只能走 https
+if grep -q "proto-redir '=https'" "${ROOT_DIR}/install.sh" \
+    && grep -q "proto-redir '=https'" "${ROOT_DIR}/mihomo.sh"; then
+    ok 'curl 重定向限制为 https'
+else
+    bad 'curl 未限制 https 重定向'
+fi
+rm -rf -- "$tmp16"
 
 # ---------- 汇总 ----------
 printf '\n'

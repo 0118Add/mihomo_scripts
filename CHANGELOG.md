@@ -1,5 +1,20 @@
 # 更新日志
 
+## [2.6.21] - 2026-12-16
+
+### 修复
+
+- 选源结论失效：`check_network` 重新探测时清除旧的选源结论，不再出现日志说优先直连、实际仍走旧镜像；`fetch_alpha_version` 与 alpha 通道校验值获取在复用源失效时清结论换源重试一次，减少误报失败与可避免的 SHA256 校验跳过。
+- 自更新锁定提交锚定 `refs/heads/main` 行尾，`maintenance`、`main-fix` 等分支不再被误当 main；改用 awk 消费全部输入，多分支时不再因管道信号丢掉已抓到的提交号。
+- 面板压缩包条目清单在 unzip 警告退出时保留，符号链接预检不再被绕过；`wait_active` 在不支持小数 sleep 的环境退回 `sleep 1`，不再空转误判服务启动失败。
+- 删除 `mihomo.sh` 中从不调用的 `install_webui` 死代码（面板由 `install.sh` 安装），减少一份解压逻辑的维护面。
+
+### 优化
+
+- README 安装命令分直连与 CDN 加速两条：直连走 GitHub raw，国内直连不通走 jsDelivr CDN（另备 gh-proxy 加速），脚本选源逻辑保持不变。
+- curl 下载与探测限制重定向只能走 https，镜像跳到 http 会被拦下。
+- Release 工作流新增发版前置检查：先过 smoke 与 ShellCheck（与 CI 同标准，backfill 时验目标 Tag 的代码）才建 Tag/Release，升版提交不再带着红检查发版。
+
 ## [2.6.20] - 2026-12-16
 
 ### 修复

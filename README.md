@@ -6,11 +6,21 @@
 
 在 Linux 服务器、软路由或容器里装 mihomo（Clash.Meta）内核，装完用交互菜单管。默认配置开 TUN 透明代理、fake-ip DNS、mrs 规则集分流，带 zashboard 面板。填上机场订阅就能用。
 
-root 执行：
+root 执行，二选一：
+
+直连安装（能直连 GitHub 时用）：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
+
+CDN 加速安装（国内直连不通时用，jsDelivr）：
+
+```bash
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
+```
+
+两条装的是同一来源的 `main` 分支脚本，只是下载地址不同；jsDelivr 有缓存，刚发新版时可能晚一点才更新。装的过程中脚本会自动选源，内核和配套文件直连不通会改走镜像，不用再手动换。
 
 PVE / LXC 容器要先给容器直通 TUN，步骤和截图见 [pve-tun.md](./pve-tun.md)。
 
@@ -76,20 +86,29 @@ PVE / LXC 容器默认看不到 `/dev/net/tun`，必须先直通。8.2 以上用
 
 ## 安装
 
-顶部那条管道命令适合绝大多数场景。想先看源码再跑，或者国内网络拉不动 raw，用下面两种：
+顶部两条管道命令二选一：能直连 GitHub 用直连安装，国内直连不通、还没有代理时用 CDN 加速安装。想先看源码再跑，用下面先下载再执行，同样分直连和 CDN：
 
 <details>
-<summary>先下载再执行 / 国内镜像</summary>
+<summary>先下载再执行（直连 / CDN 加速）</summary>
+
+直连：
 
 ```bash
 curl -fsSL -o install.sh https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh
 bash install.sh
 ```
 
-jsDelivr 镜像只换下载地址，脚本还是 `main` 分支的：
+CDN 加速（jsDelivr）：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
+curl -fsSL -o install.sh https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh
+bash install.sh
+```
+
+jsDelivr 也拉不动时，换 gh-proxy 加速（脚本内置的备用镜像之一）：
+
+```bash
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
 
 </details>

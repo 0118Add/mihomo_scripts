@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-16 09:18:26
+# date   : 2026-12-16 18:55:39
 # author : ChatGPT JK789
-# ver    : 2.6.20
+# ver    : 2.6.21
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.20"
+readonly SCRIPT_VERSION="2.6.21"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -77,7 +77,6 @@ readonly MIHOMO_RELEASE="https://github.com/MetaCubeX/mihomo/releases/download"
 readonly MIHOMO_VERSION_URL="${MIHOMO_RELEASE}/Prerelease-Alpha/version.txt"
 readonly MIHOMO_API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
 readonly MIHOMO_API_TAGS="https://api.github.com/repos/MetaCubeX/mihomo/releases/tags"
-readonly WEBUI_URL="https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
 # proxy-providers 段头正则的唯一定义：允许行尾注释。grep 直接用，awk 经 -v re_pp 传入，
 # 改段头判定规则只改这一处，不要在各函数里再抄一份字面量。
 readonly RE_PROXY_PROVIDERS='^proxy-providers:[[:space:]]*(#.*)?$'
@@ -523,7 +522,7 @@ wait_active() { # $1=最多等待秒数，默认 10
         else
             ok=0
         fi
-        sleep 0.2
+        sleep 0.2 2>/dev/null || sleep 1
     done
     return 1
 }
@@ -555,7 +554,7 @@ service_is_enabled() {
 # 取回内容写到标准输出：$1=URL $2=连接超时 $3=总超时。
 http_get() {
     if command_exists curl; then
-        curl -fsSL --connect-timeout "$2" --max-time "$3" "$1" 2>/dev/null
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout "$2" --max-time "$3" "$1" 2>/dev/null
     else
         wget -qO- --timeout="$3" -t 1 "$1" 2>/dev/null
     fi
@@ -564,7 +563,7 @@ http_get() {
 # 下载到文件：$1=URL $2=输出文件 $3=总超时。
 http_download() {
     if command_exists curl; then
-        curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time "$3" \
+        curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 --connect-timeout 10 --max-time "$3" \
             -sS -o "$2" "$1"
     else
         wget -q --tries=3 --timeout="$3" -O "$2" "$1"
@@ -575,7 +574,7 @@ http_download() {
 # 不用 HEAD，是因为部分服务器不支持 HEAD 会直接返回错误，反而误判为不可达。
 http_probe() { # $1=URL $2=总超时
     if command_exists curl; then
-        curl -fsS -o /dev/null --connect-timeout 3 --max-time "$2" "$1" 2>/dev/null
+        curl -fsS --proto '=https' --proto-redir '=https' -o /dev/null --connect-timeout 3 --max-time "$2" "$1" 2>/dev/null
     else
         wget -q -O /dev/null --timeout="$2" -t 1 "$1" 2>/dev/null
     fi
@@ -585,7 +584,7 @@ http_probe() { # $1=URL $2=总超时
 http_head() { # $1=URL $2=总超时
     if command_exists curl; then
         local code
-        code=$(curl -sSL -I -o /dev/null -w '%{http_code}' \
+        code=$(curl -sSL --proto '=https' --proto-redir '=https' -I -o /dev/null -w '%{http_code}' \
                    --connect-timeout 5 --max-time "$2" "$1" 2>/dev/null || true)
         [[ "$code" == "200" || "$code" == "206" ]]
     else
@@ -599,7 +598,7 @@ http_range_size() { # $1=URL $2=字节数 $3=总超时
     last=$(( $2 - 1 ))
     tmp=$(mktemp 2>/dev/null) || { printf '0'; return 0; }
     if command_exists curl; then
-        curl -fsSL --connect-timeout 4 --max-time "$3" --range "0-${last}" \
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 4 --max-time "$3" --range "0-${last}" \
             -o "$tmp" "$1" 2>/dev/null || true
     else
         wget -q --timeout="$3" -t 1 --header="Range: bytes=0-${last}" \
@@ -614,7 +613,7 @@ http_range_size() { # $1=URL $2=字节数 $3=总超时
 # wget 的响应头行首有两个空格，且重定时会附 " [following]" 后缀，都要剥掉。
 http_redirect() { # $1=URL $2=总超时
     if command_exists curl; then
-        curl -sSI -o /dev/null -w '%{redirect_url}' \
+        curl -sSI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{redirect_url}' \
             --connect-timeout 8 --max-time "$2" "$1" 2>/dev/null || true
     else
         local loc
@@ -698,6 +697,10 @@ race_probe() { # $1=探测函数 其余=候选 URL
 # 探测直连是否可用，据此决定优先走直连还是镜像。三个目标并行竞速，
 # 任一可达即判定直连可用，不再逐个等满 8 秒超时。
 check_network() {
+    # 重新探测即旧选源结论失效：不清的话 resolve_url 10 分钟内仍走旧源，
+    # 与本次探测结果脱节（日志说优先直连、实际仍走旧镜像）。
+    source_decided=0
+    url_prefix=""
     if race_probe probe_url "${PROBE_TARGETS[@]}"; then
         use_cdn=false
         log_info "网络环境正常，优先直连"
@@ -758,7 +761,7 @@ resolve_url() { # $1=url $2=探测函数，结果写入全局 resolved_url
 measure_speed() { # $1=url
     local url="$1" res got
     if command_exists curl; then
-        res=$(curl -fsSL --connect-timeout 4 --max-time 4 --range 0-1048575 \
+        res=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 4 --max-time 4 --range 0-1048575 \
                   -o /dev/null -w '%{size_download} %{time_total} %{time_starttransfer}' "$url" 2>/dev/null || true)
         [[ -n "$res" ]] || { printf '0'; return 0; }
         # 只算真正传数据的时间（总耗时 - 首字节时间）：建连、TLS 握手和跳转是固定开销，
@@ -961,18 +964,28 @@ channel_name() { # $1=通道 → 显示名
 }
 
 # 获取测试版版本号。
-fetch_alpha_version() { # --fail + 格式校验
-    local v
-    if ! resolve_url "$MIHOMO_VERSION_URL"; then
-        return 1
-    fi
-    v=$(http_get "$resolved_url" 10 30) || return 1
-    v=$(printf '%s' "$v" | tr -d '[:space:]')
-    if ! valid_version "$v"; then
-        log_error "获取到的版本号格式异常：${v:-<空>}"
-        return 1
-    fi
-    printf '%s' "$v"
+fetch_alpha_version() { # --fail + 格式校验；复用源失效时清结论换源重试一次
+    local v attempt
+    for attempt in 1 2; do
+        if ! resolve_url "$MIHOMO_VERSION_URL"; then
+            return 1
+        fi
+        v=$(http_get "$resolved_url" 10 30) || v=""
+        v=$(printf '%s' "$v" | tr -d '[:space:]')
+        if valid_version "$v"; then
+            printf '%s' "$v"
+            return 0
+        fi
+        # 首次失败且用的是复用结论：清掉重探换源；已是新探测结果则不再重试
+        if (( attempt == 1 && source_decided )); then
+            source_decided=0
+            url_prefix=""
+            continue
+        fi
+        break
+    done
+    [[ -n "$v" ]] && log_error "获取到的版本号格式异常：${v}"
+    return 1
 }
 
 # 正式版版本号：优先 api.github.com 的 tag_name（v1.2.3 → 1.2.3）。
@@ -1066,12 +1079,23 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
         sums_url="${MIHOMO_RELEASE}/Prerelease-Alpha/checksums.txt"
         sums=$(http_get "$sums_url" 8 30 2>/dev/null || true)
         if [[ -z "$sums" ]]; then
-            if resolve_url "$sums_url" 2>/dev/null; then
-                sums=$(http_get "$resolved_url" 8 30 2>/dev/null || true)
-                if [[ -n "$sums" && "$resolved_url" != "$sums_url" ]]; then
-                    log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
+            local attempt
+            for attempt in 1 2; do
+                if resolve_url "$sums_url" 2>/dev/null; then
+                    sums=$(http_get "$resolved_url" 8 30 2>/dev/null || true)
+                    if [[ -n "$sums" && "$resolved_url" != "$sums_url" ]]; then
+                        log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
+                    fi
                 fi
-            fi
+                [[ -n "$sums" ]] && break
+                # 复用结论的源取不到时清掉重探换源，能拿到就不跳过校验
+                if (( attempt == 1 && source_decided )); then
+                    source_decided=0
+                    url_prefix=""
+                    continue
+                fi
+                break
+            done
         fi
         # 兼容常见格式：<hash>  <file>、<hash> *<file>、<hash>  ./<file>；
         # 并去掉行尾 CR（上游校验文件可能是 CRLF，否则 $NF 会带上 \r 导致匹配失败）
@@ -2367,96 +2391,6 @@ manage_secret() {
     esac
 }
 
-# 下载并安装管理面板（zashboard），失败只告警不影响内核。
-# 压缩包来自网络：解压前先查条目清单，拒绝绝对路径、.. 与符号链接条目，
-# 避免把指向系统目录的链接当面板装上、或解压时顺着链接写到外面；
-# 新面板先暂存校验，成功后才与旧目录交换，失败时旧面板保持可用。
-install_webui() {
-    local zip="${ROOT_DIR}/gh-pages.zip"
-    local tmpdir="${ROOT_DIR}/.webui-tmp"
-    local stage="${ROOT_DIR}/.ui-new" old_ui="${ROOT_DIR}/.ui-old"
-    local -a dirs=()
-    local listing entry details
-
-    log_info "开始下载管理面板..."
-    download_file "$WEBUI_URL" "$zip" "管理面板" probe_asset || return 1
-
-    # 条目清单：-Z1 列文件名查路径穿越，-Z -l 的权限列查符号链接（l 开头）。
-    # 旧版 unzip 不支持 -Z 时退回 -l 解析；清单取不到就拒绝安装，不盲目解压。
-    if ! listing=$(unzip -Z1 "$zip" 2>/dev/null); then
-        listing=$(unzip -l "$zip" 2>/dev/null | awk 'NR > 3 && NF >= 4 { print $4 }') || listing=""
-    fi
-    if [[ -z "$listing" ]]; then
-        rm -f -- "$zip"
-        log_error "面板压缩包无法读取条目清单，已放弃安装"
-        return 1
-    fi
-    while IFS= read -r entry; do
-        case "$entry" in
-            /*|../*|*/../*|*/..)
-                rm -f -- "$zip"
-                log_error "面板压缩包含不安全路径条目：${entry}，已放弃安装"
-                return 1
-                ;;
-        esac
-    done <<<"$listing"
-    details=$(unzip -Z -l "$zip" 2>/dev/null) || details=""
-    if grep -q '^l' <<<"$details"; then
-        rm -f -- "$zip"
-        log_error "面板压缩包含符号链接条目，已放弃安装"
-        return 1
-    fi
-
-    rm -rf -- "$tmpdir"
-    if ! unzip -oq "$zip" -d "$tmpdir"; then
-        rm -f -- "$zip"
-        rm -rf -- "$tmpdir"
-        log_error "面板压缩包解压失败"
-        return 1
-    fi
-    rm -f -- "$zip"
-
-    # 解压后再兜底查一遍符号链接（清单解析漏掉时仍能拦住）
-    if [[ -n "$(find "$tmpdir" -type l -print -quit 2>/dev/null)" ]]; then
-        rm -rf -- "$tmpdir"
-        log_error "面板压缩包含符号链接，已放弃安装"
-        return 1
-    fi
-
-    shopt -s nullglob
-    dirs=("${tmpdir}"/*-gh-pages)
-    shopt -u nullglob
-
-    if (( ${#dirs[@]} == 0 )) || [[ ! -d "${dirs[0]}" || -L "${dirs[0]}" \
-        || ! -f "${dirs[0]}/index.html" ]]; then
-        rm -rf -- "$tmpdir"
-        log_error "面板压缩包结构异常，未找到含 index.html 的 gh-pages 目录"
-        return 1
-    fi
-
-    # 先暂存新目录并设好权限，全部成功后才交换，旧面板最后才删
-    rm -rf -- "$stage" "$old_ui"
-    if ! mv -f -- "${dirs[0]}" "$stage"; then
-        rm -rf -- "$tmpdir" "$stage"
-        log_error "面板目录安装失败（旧面板未改动）"
-        return 1
-    fi
-    rm -rf -- "$tmpdir"
-    chmod -R a+rX "$stage"
-    if [[ -e "${ROOT_DIR}/ui" ]]; then
-        mv -f -- "${ROOT_DIR}/ui" "$old_ui" || { rm -rf -- "$stage"; log_error "面板目录安装失败（旧面板未改动）"; return 1; }
-    fi
-    if ! mv -f -- "$stage" "${ROOT_DIR}/ui"; then
-        # 交换失败：把旧面板搬回来
-        [[ -e "$old_ui" ]] && mv -f -- "$old_ui" "${ROOT_DIR}/ui" 2>/dev/null || true
-        rm -rf -- "$stage"
-        log_error "面板目录安装失败（已恢复旧面板）"
-        return 1
-    fi
-    rm -rf -- "$old_ui"
-    log_success "管理面板已安装"
-}
-
 # 配置管理菜单入口。与 install.sh 的 config_mihomo 同名不同义，
 # 那边是「生成并写入默认配置」，这边只是二级菜单，故改名以免混淆。
 config_menu() {
@@ -3217,13 +3151,13 @@ fetch_pinned_commit() {
     # 也不依赖 jq/git，curl 或 wget 任一即可。响应是 pkt-line 格式，
     # 每行带 4 位长度前缀，HEAD 行后有 NUL 分隔的能力列表，
     # 先把 NUL 换成换行再匹配 main 行；长度前缀与 SHA 同为十六进制字符，
-    # 靠「40 位 + 空格 + refs/heads/main」锚定，匹配到的恰好是 SHA 本身。
+    # 靠「40 位 + 空格 + refs/heads/main + 行尾」锚定（不锚行尾会把
+    # maintenance / main-fix 误当 main）；awk 消费全部输入只取首个匹配，
+    # 避免 head 提前关管道在 pipefail 下因 SIGPIPE 丢掉已抓到的 SHA。
     refs_url="https://github.com/${repository}.git/info/refs?service=git-upload-pack"
     commit_sha="$(http_get "$refs_url" 10 30 \
         | tr '\0' '\n' \
-        | grep -oE '[0-9a-f]{40} refs/heads/main' \
-        | head -n 1 \
-        | cut -d' ' -f1)" || commit_sha=""
+        | awk '!found && match($0, /[0-9a-f]{40} refs\/heads\/main$/) { print substr($0, RSTART, 40); found = 1 }')" || commit_sha=""
     if [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
         printf '%s\n' "$commit_sha"
         return 0
