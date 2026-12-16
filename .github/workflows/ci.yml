@@ -29,12 +29,11 @@ jobs:
       - name: 运行静态自检
         run: bash tests/smoke.sh
 
-  # 观察性检查：历史代码量大，首轮先不阻塞合并。
-  # 待告警清理到 0 后删掉 continue-on-error，并加入分支保护。
+  # 阻塞性检查：ShellCheck 告警已清零，新增告警直接让 CI 失败。
+  # 这是 main 分支保护规则里要勾选的 required status check
   shellcheck:
     name: shellcheck
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: 检出代码
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
