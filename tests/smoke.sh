@@ -119,6 +119,20 @@ for f in "${FILES[@]}"; do
     fi
 done
 
+# 文件头 date 必须随升版更新：两份一致、格式正确，且日期不早于
+# CHANGELOG 最新版本日期（防升版写了日志却忘记改 date）。
+header_date() { awk '/^# date[[:space:]]*:/ { sub(/^# date[[:space:]]*:[[:space:]]*/, ""); print; exit }' "$1"; }
+date_install="$(header_date "${ROOT_DIR}/install.sh")"
+date_mihomo="$(header_date "${ROOT_DIR}/mihomo.sh")"
+changelog_date="$(awk '/^## \[/ { print $NF; exit }' "${ROOT_DIR}/CHANGELOG.md")"
+if [[ "$date_install" == "$date_mihomo" \
+    && "$date_install" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ \
+    && ! "${date_install:0:10}" < "$changelog_date" ]]; then
+    ok "文件头 date 已更新：${date_install}"
+else
+    bad "文件头 date 异常（install.sh=${date_install} mihomo.sh=${date_mihomo} CHANGELOG=${changelog_date}）"
+fi
+
 # ---------- 6. 固定 main 来源 ----------
 title '6/15 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
