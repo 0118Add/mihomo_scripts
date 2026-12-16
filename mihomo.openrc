@@ -1,9 +1,6 @@
 #!/sbin/openrc-run
 
-# openrc service-script for mihomo
-#
-# place in /etc/init.d/
-# start on boot: "rc-update add mihomo"
+# mihomo OpenRC 服务，放 /etc/init.d/，开机启动：rc-update add mihomo
 
 supervisor=supervise-daemon
 name="mihomo"
@@ -15,15 +12,11 @@ pidfile="/run/mihomo.pid"
 
 command_background=true
 
-# 崩溃后等 5 秒再拉起，与 systemd 的 RestartSec=5 对齐，避免坏配置时刷屏重启；
-# respawn_max=0 表示不限次数，与 systemd Restart=always 语义一致
-# （默认上限 10 次，崩满后 supervisor 会放弃，服务就再也起不来）。
+# 崩溃 5 秒后拉起、不限次数，与 systemd Restart=always/RestartSec=5 对齐
 respawn_delay=5
 respawn_max=0
 
-# supervise-daemon 默认把子进程的 stdout / stderr 丢到 /dev/null，必须显式转发，
-# 否则 OpenRC 下没有任何内核日志。这里交给 syslog（busybox logger 自带），
-# 统一打上 mihomo 标签，便于 logread 过滤，也不额外产生日志文件。
+# 内核日志转发 syslog（不转发会被 supervise-daemon 丢弃）
 output_logger="logger -t mihomo"
 error_logger="logger -t mihomo"
 

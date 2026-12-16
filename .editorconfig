@@ -1,4 +1,4 @@
-# 统一编辑器行为，避免 Windows 端写入 CRLF / Tab 导致 CI 失败
+# 统一编辑器行为，防 CRLF/Tab 让 CI 失败
 root = true
 
 [*]

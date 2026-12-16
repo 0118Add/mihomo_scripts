@@ -1,8 +1,8 @@
-# Linux 安装 mihomo：PVE / LXC 开启 TUN 图文教程
+# PVE / LXC 开启 TUN
 
-> 本文件只保留 PVE / LXC 开启 TUN 的截图步骤与安装入口。换源、依赖、配置说明、覆盖安装与常见问题一律以 [README.md](./README.md) 为准，两者若有出入，以 README.md 为准。
+> 只写 TUN 直通步骤与安装入口，其余以 [README.md](./README.md) 为准。
 
-容器默认看不到 `/dev/net/tun`，需要先直通给容器，否则 mihomo 的 TUN 透明代理无法启动。可用方式取决于 PVE 版本：
+容器默认没有 `/dev/net/tun`，先直通，否则 TUN 透明代理起不来。按 PVE 版本选方式：
 
 | PVE 版本 | 直通方式 |
 |---|---|
@@ -30,14 +30,14 @@
 
 ## 二、PVE 8.1 及以上：命令行直通
 
-面板没有直通设备入口时（8.1），在 PVE 节点上以 root 执行，`100` 换成实际 CT ID：
+8.1 面板没有直通入口，在 PVE 节点 root 执行，`100` 换成实际 CT ID：
 
 ```bash
 pct set 100 -dev0 /dev/net/tun
 pct reboot 100
 ```
 
-`pct set` 会把 `dev0: /dev/net/tun` 写入容器配置，并由 PVE 处理 cgroup 权限与设备节点，非特权容器同样适用。
+`pct set` 把 `dev0: /dev/net/tun` 写进容器配置，cgroup 权限由 PVE 处理，非特权容器也适用。
 
 - 确认写入结果：`pct config 100`
 - 撤销直通：`pct set 100 --delete dev0`
@@ -45,7 +45,7 @@ pct reboot 100
 
 ## 三、PVE 7.x 与 8.0：手动编辑容器配置
 
-这两个版本不支持 `dev0` 配置项，需要在 PVE 节点上手工改容器配置文件。打开 PVE 节点的 Shell：
+这两个版本不支持 `dev0`，手工改容器配置。打开 PVE 节点 Shell：
 
 ![PVE 节点 Shell](https://github.com/user-attachments/assets/ba043dca-b12b-4b92-963c-4f809305ec11)
 
@@ -72,7 +72,7 @@ lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 ls -l /dev/net/tun
 ```
 
-能看到设备节点即直通成功。缺失时安装器的 TUN 检测会给出警告；此时 TUN 不可用，透明代理失效，但 `7890` 端口代理仍可正常使用。
+看到设备节点即成功。没有的话 TUN 不可用、透明代理失效，`7890` 端口代理不受影响。
 
 ## 五、安装 mihomo
 
@@ -82,12 +82,10 @@ ls -l /dev/net/tun
 bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
 ```
 
-脚本与配套文件固定从 `main` 分支获取，不提供其他脚本通道。
+脚本固定从 `main` 分支获取。
 
 装完执行 `mihomo` 进入菜单，**10 配置管理 → 1 新增机场订阅** 填入订阅链接。面板地址与密钥在安装结束的横幅里打印，之后可在菜单 **10 → 5** 查看。
 
 ## 六、下一步
 
-- 依赖、换源、root 远程登录、TUN 与 nftables 的关系：见 [README.md](./README.md)「系统要求」与「系统配置」。
-- 覆盖安装、订阅与面板密钥保留、卸载：见 README.md「安装与升级」。
-- 服务状态、日志与常见问题：见 README.md「管理菜单」与「常见问题」。
+依赖、换源、覆盖安装、卸载、常见问题：见 [README.md](./README.md)。
