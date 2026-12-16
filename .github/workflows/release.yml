@@ -57,6 +57,7 @@ jobs:
   verify:
     name: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -68,10 +69,13 @@ jobs:
       - name: 运行静态自检
         run: bash tests/smoke.sh
 
-      - name: 安装 shellcheck
+      - name: 安装 shellcheck（钉版本 0.11.0，CI 与 release 一致）
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y shellcheck
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version | grep -q 'version: 0.11.0'
 
       - name: 检查全部脚本
         run: |
@@ -82,6 +86,7 @@ jobs:
     name: publish release
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 检出代码（含全部历史与 Tag）
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -123,7 +128,7 @@ jobs:
             fi
             val="$(printf '%s' "$raw" \
               | sed -E 's/^[[:space:]]*readonly[[:space:]]+SCRIPT_VERSION="([^"]*)".*$/\1/')"
-            if ! printf '%s' "$val" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            if ! printf '%s' "$val" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
               echo "::error::提交 ${rev:0:7} 的 SCRIPT_VERSION 格式错误（${val}），只接受正式版本 X.Y.Z" >&2
               return 1
             fi
@@ -198,7 +203,7 @@ jobs:
               echo "::error::补建历史版本必须填写已存在的 Tag（例如 v2.6.3）"
               exit 1
             fi
-            if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            if ! printf '%s' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
               echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
               exit 1
             fi
@@ -282,7 +287,14 @@ jobs:
             echo "::error::Tag $TAG 不在 main 分支历史中；项目固定从 main 发布，已终止"
             exit 1
           fi
-          echo "Tag $TAG 存在且属于 main 历史"
+          # Tag 内脚本版本必须与 Tag 一致，防止错标 Tag 发出对不上的版本
+          inner="$(git show "refs/tags/$TAG:mihomo.sh" 2>/dev/null \
+            | sed -nE 's/^[[:space:]]*readonly[[:space:]]+SCRIPT_VERSION="([^"]*)".*/\1/p' | head -n 1)"
+          if [ "v$inner" != "$TAG" ]; then
+            echo "::error::Tag $TAG 内 mihomo.sh 版本为 ${inner:-未知}，与 Tag 不一致，已终止"
+            exit 1
+          fi
+          echo "Tag $TAG 存在、属于 main 历史且内含版本一致"
 
       - name: 检查 Release 是否已存在
         id: check
@@ -529,18 +541,17 @@ jobs:
             return 0
           }
 
-          # push 升版固定 Latest；retry 不低于现有最高正式 Tag 才设 Latest；
-          # backfill 必须显式选择 true 才生效
+          # push/retry 不低于现有最高正式 Tag 才设 Latest（防旧分支升版
+          # 把 Latest 指针打回去）；backfill 必须显式选择 true 才生效
           case "$MODE" in
-            push) LATEST="true" ;;
-            retry)
+            push|retry)
               if ! tags="$(git ls-remote --tags origin 'refs/tags/v*')"; then
                 echo "::warning::无法读取远程 Tag 列表，Latest 保守设为 false"
                 LATEST="false"
               else
                 highest="$(printf '%s\n' "$tags" \
                   | awk -F'refs/tags/' '{print $2}' | sed 's/\^{}$//' \
-                  | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^v//' \
+                  | grep -Ex 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' | sed 's/^v//' \
                   | sort -V | tail -1 || true)"
                 if [ -z "$highest" ] || ver_ge "$VERSION" "$highest"; then
                   LATEST="true"

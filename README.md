@@ -36,7 +36,7 @@ PVE / LXC 容器要先给容器直通 TUN，步骤和截图见 [pve-tun.md](./pv
 - 内核双通道：`stable` 正式版、`alpha` 测试版。
 - 国内网络受限时，脚本和内核改走镜像与备用地址。
 
-仓库里就这几个文件：`install.sh` 安装器、`mihomo.sh` 管理菜单、`config.yaml` 默认配置模板（不含订阅）、`mihomo.service` / `mihomo.openrc` 服务文件、`pve-tun.md` 教程、`tests/smoke.sh` 自检。CI 跑 smoke 和 ShellCheck，推送 main 且版本号升高时自动发 Release。
+仓库文件：`install.sh` 安装器、`mihomo.sh` 管理菜单、`config.yaml` 默认配置模板（不含订阅）、`mihomo.service` / `mihomo.openrc` 服务文件、`pve-tun.md` 教程、`tests/smoke.sh` 自检、`CHANGELOG.md` 更新日志、`LICENSE` 协议、`.github/` 工作流与模板。CI 跑 smoke 和 ShellCheck，推送 main 且版本号升高时自动发 Release。
 
 装完的运行时文件：
 
@@ -150,12 +150,12 @@ bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/Abcd789
 菜单 12 换的是 `/usr/bin/mihomo` 菜单程序，菜单 2 / 9 换的是内核二进制，别搞混。升级脚本不重启服务，不动配置和订阅。
 
 1. root 执行 `mihomo`，输入 `12`。
-2. 脚本锁定 `main` 的具体提交，把候选脚本下到临时目录，做语法校验和版本比对。
+2. 脚本尽量锁定 `main` 的具体提交（直连或镜像能查到就锁定；都查不到时改用分支地址下载并明确提示），把候选脚本下到临时目录，做语法校验和版本比对。
 3. 出现「发现新版本」后问 `是否更新管理脚本？(y/N)`，默认 `N`，输 `y` 继续。
 4. 原脚本备份为 `/usr/bin/mihomo.bak`，替换后复核版本号。
-5. 3 秒后用新版本重新进菜单，不用退出重开。
+5. 替换成功后立即用新版本重新进菜单，不用退出重开。
 
-已是最新版就不写任何文件。远端版本比本地低会拒绝降级，防镜像缓存或远端回退把脚本换成旧版。下载或校验失败就中止，原脚本保持原样。替换后复核失败回滚到 `mihomo.bak` 并打印手动恢复命令；新版菜单跑不起来时手动回滚：`cp -f /usr/bin/mihomo.bak /usr/bin/mihomo`。写 `/usr/bin` 必须 root。网络不通先看[系统配置](#系统配置)换源或用镜像，也可以直接重跑安装命令。
+已是最新版就不替换正式脚本（候选脚本只下到临时目录，检查完自动清理）。远端版本比本地低会拒绝降级，防镜像缓存或远端回退把脚本换成旧版。下载或校验失败就中止，原脚本保持原样。替换后复核失败回滚到 `mihomo.bak` 并打印手动恢复命令；新版菜单跑不起来时手动回滚：`cp -f /usr/bin/mihomo.bak /usr/bin/mihomo`。写 `/usr/bin` 必须 root。网络不通先看[系统配置](#系统配置)换源或用镜像，也可以直接重跑安装命令。
 
 ## 管理菜单
 

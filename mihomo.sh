@@ -3,9 +3,9 @@
 # --------------------------------------------------
 # name   : mihomo.sh
 # desc   : mihomo 内核与订阅配置的交互式管理脚本
-# date   : 2026-12-16 18:55:39
+# date   : 2026-12-16 19:06:25
 # author : ChatGPT JK789
-# ver    : 2.6.21
+# ver    : 2.6.22
 # --------------------------------------------------
 
 # 与 install.sh 共用同名函数，改动需同步两份；
@@ -36,7 +36,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.21"
+readonly SCRIPT_VERSION="2.6.22"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -202,7 +202,11 @@ kv() {
 # 目录锁只删自己创建（或 exec 接管）的那把：借用父进程锁的子安装器 lock_held_dir
 # 为空，不会误删父进程的锁；flock 随进程退出自动释放，无需处理。
 cleanup() {
-    local temp_path
+    local temp_path job_pid
+    for job_pid in "${active_job_pids[@]}"; do
+        [[ -n "$job_pid" ]] && stop_job_tree "$job_pid"
+    done
+    active_job_pids=()
 
     for temp_path in "${tmp_files[@]}"; do
         [[ -n "$temp_path" && -e "$temp_path" ]] || continue
@@ -285,7 +289,16 @@ acquire_lock() {
     fi
 
     if ! mkdir "$lock_dir" 2>/dev/null; then
-        die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        # 存活检查：持有者 pid 已不存在说明是异常退出残留，清掉重试一次；
+        # pid 还活着（或读不到）一律按占用处理，不抢锁。
+        owner_pid=$(cat "${lock_dir}/pid" 2>/dev/null || true)
+        if [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null \
+            && mv -- "$lock_dir" "${lock_dir}.stale.$$" 2>/dev/null; then
+            rm -rf -- "${lock_dir}.stale.$$"
+            mkdir "$lock_dir" 2>/dev/null || die "另一个窗口正在运行 mihomo 脚本，请等它结束后再操作"
+        else
+            die "另一个窗口正在运行 mihomo 脚本（或上次异常退出留下了锁目录 ${lock_dir}，确认没有脚本在跑后可手动删除）"
+        fi
     fi
     printf '%s\n' "$$" >"${lock_dir}/pid" 2>/dev/null || true
     lock_held_dir="$lock_dir"
@@ -563,10 +576,12 @@ http_get() {
 # 下载到文件：$1=URL $2=输出文件 $3=总超时。
 http_download() {
     if command_exists curl; then
-        curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 --connect-timeout 10 --max-time "$3" \
-            -sS -o "$2" "$1"
+        local -a size_opt=()
+        [[ "${4:-0}" != "0" ]] && size_opt=(--max-filesize "$4")
+        curl -fL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 2 --connect-timeout 10 --max-time "$3" \
+            --speed-limit 1024 --speed-time 60 "${size_opt[@]}" -sS -o "$2" "$1" 9>&-
     else
-        wget -q --tries=3 --timeout="$3" -O "$2" "$1"
+        wget -q --tries=2 --timeout=30 -O "$2" "$1" 9>&-
     fi
 }
 
@@ -633,21 +648,42 @@ probe_url() {
 # 终止后台探测及其子进程（curl/wget）：只 kill 子 shell 会留下孤儿进程继续占带宽，
 # 且可能继承运行锁描述符。按 /proc 父子关系自底向上终止。
 stop_job_tree() { # $1=pid
-    local pid="$1" stat content rest child
-    local -a children=() fields=()
-    for stat in /proc/[0-9]*/stat; do
-        [[ -r "$stat" ]] || continue
-        content=$(<"$stat") || continue
-        rest="${content##*) }"
-        read -ra fields <<<"$rest" || continue
-        [[ "${fields[1]:-}" == "$pid" ]] || continue
-        child="${stat#/proc/}"
-        children+=("${child%%/*}")
+    local pid="$1" stat content rest child p i
+    local -a tree=("$pid") frontier=("$pid") next=() fields=()
+    # 先收集整棵进程树（自顶向下逐层找子进程），再统一终止
+    while (( ${#frontier[@]} > 0 )); do
+        next=()
+        for stat in /proc/[0-9]*/stat; do
+            [[ -r "$stat" ]] || continue
+            content=$(<"$stat") || continue
+            rest="${content##*) }"
+            read -ra fields <<<"$rest" || continue
+            for p in "${frontier[@]}"; do
+                if [[ "${fields[1]:-}" == "$p" ]]; then
+                    child="${stat#/proc/}"
+                    next+=("${child%%/*}")
+                    break
+                fi
+            done
+        done
+        tree+=("${next[@]}")
+        frontier=("${next[@]}")
     done
-    for child in "${children[@]}"; do
-        stop_job_tree "$child"
+    for p in "${tree[@]}"; do
+        kill "$p" 2>/dev/null || true
     done
-    kill "$pid" 2>/dev/null || true
+    # 限时等待：忽略 TERM 的进程不能让调用方无界 wait，超时 KILL 兜底
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        local alive=0
+        for p in "${tree[@]}"; do
+            kill -0 "$p" 2>/dev/null && alive=1
+        done
+        (( alive )) || return 0
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    for p in "${tree[@]}"; do
+        kill -9 "$p" 2>/dev/null || true
+    done
 }
 
 # 并行竞速探测：全部候选同时探测，第一个成功者胜出并终止其余探测。
@@ -667,6 +703,7 @@ race_probe() { # $1=探测函数 其余=候选 URL
         pids+=("$!")
         done_flags+=(0)
     done
+    active_job_pids=("${pids[@]}")
     while true; do
         alive=0
         for i in "${!pids[@]}"; do
@@ -686,10 +723,14 @@ race_probe() { # $1=探测函数 其余=候选 URL
                     stop_job_tree "${pids[$j]}"
                     wait "${pids[$j]}" 2>/dev/null || true
                 done
+                active_job_pids=()
                 return 0
             fi
         done
-        (( alive )) || return 1
+        if (( ! alive )); then
+            active_job_pids=()
+            return 1
+        fi
         sleep 0.05 2>/dev/null || sleep 1
     done
 }
@@ -716,13 +757,15 @@ check_network() {
 # $2=探测函数，默认 probe_url。probe_url 是全量 GET 且只等 8 秒，
 # 仅适用于小文件；大资产（内核二进制、面板压缩包）必须传 probe_asset，
 # 用 HEAD + Range 探测，否则慢速网络下会把可达地址误判为不可达。
-resolve_url() { # $1=url $2=探测函数，结果写入全局 resolved_url
-    local url="$1" probe="${2:-probe_url}" m
-    local -a cands=() prefixes=()
+resolve_url() { # $1=url $2=探测函数 $3=排除的源前缀（重试时传刚失败的源），结果写入全局 resolved_url
+    local url="$1" probe="${2:-probe_url}" exclude="${3:-}" m
+    local -a cands=() prefixes=() ordered=()
     resolved_url=""
     # 本轮已测速选源或已成功下载验证过：直接复用结论，不再逐文件重复探测。
-    # 若该源实际下载失败，download_file 会依次换备用源并更新结论。
-    if (( source_decided && SECONDS - source_decided_at < 600 )); then
+    # 若该源实际下载失败，download_file 会依次换备用源并更新结论；
+    # 排除的源正是复用结论时不复用，重新竞速且不把坏源放回候选。
+    if (( source_decided && SECONDS - source_decided_at < 600 )) \
+        && [[ -z "$exclude" || "$url_prefix" != "$exclude" ]]; then
         if [[ -n "$url_prefix" ]]; then
             resolved_url="${url_prefix}/${url}"
         else
@@ -731,20 +774,20 @@ resolve_url() { # $1=url $2=探测函数，结果写入全局 resolved_url
         return 0
     fi
     if [[ "$use_cdn" == true ]]; then
-        for m in "${MIRRORS[@]}"; do
-            cands+=("${m}/${url}")
-            prefixes+=("$m")
-        done
-        cands+=("$url")
-        prefixes+=("")
+        ordered=("${MIRRORS[@]}" "")
     else
-        cands+=("$url")
-        prefixes+=("")
-        for m in "${MIRRORS[@]}"; do
-            cands+=("${m}/${url}")
-            prefixes+=("$m")
-        done
+        ordered=("" "${MIRRORS[@]}")
     fi
+    for m in "${ordered[@]}"; do
+        [[ -n "$exclude" && "$m" == "$exclude" ]] && continue
+        if [[ -n "$m" ]]; then
+            cands+=("${m}/${url}")
+        else
+            cands+=("$url")
+        fi
+        prefixes+=("$m")
+    done
+    (( ${#cands[@]} > 0 )) || return 1
     race_probe "$probe" "${cands[@]}" || return 1
     url_prefix="${prefixes[$race_winner]}"
     if [[ -n "$url_prefix" ]]; then
@@ -768,7 +811,7 @@ measure_speed() { # $1=url
         # 样本只有 1MB 时算进去会让速度明显偏低。
         awk -v r="$res" 'BEGIN {
             n = split(r, a, " ")
-            if (n < 3 || a[1] + 0 <= 0) { print 0; exit }
+            if (n < 3 || a[1] + 0 < 65536) { print 0; exit }
             t = a[2] - a[3]
             if (t < 0.02) t = 0.02
             printf "%d", a[1] / 1024 / t
@@ -777,14 +820,15 @@ measure_speed() { # $1=url
     fi
     got=$(http_range_size "$url" 1048576 1)
     [[ "$got" =~ ^[0-9]+$ ]] || got=0
+    # 字节明显不足多半是错误页，不算速度
+    (( got < 65536 )) && { printf '0'; return 0; }
     printf '%d' "$(( got / 1024 ))"
 }
 
 # 按实测速度选源：直连够快就走直连，否则与镜像比速度取最快。
 # 解决"GitHub 直连可用但很慢"的场景 —— 仅判断可达性会误选慢速直连。
 pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
-    local sample="$1" d s m best="" best_speed=0 tmpdir i
-    local -a pids=()
+    local sample="$1" d s m best="" best_speed=0
 
     log_info "正在测速以选择下载源..."
     d=$(measure_speed "$sample")
@@ -798,36 +842,16 @@ pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
         return 0
     fi
 
-    # 直连不够快时两个镜像并行测速：串行最坏要等 2×4 秒超时，并行只等较慢者。
-    # 并行测速会分摊带宽，绝对值偏低，但镜像之间的相对快慢仍可比。
+    # 直连不够快时镜像逐个同条件测速：并行测会分摊带宽，
+    # 与单独测的直连比不公平（镜像速度被系统性低估）。
     best_speed="$d"
-    tmpdir=$(mktemp -d 2>/dev/null) || tmpdir=""
-    if [[ -n "$tmpdir" ]]; then
-        tmp_files+=("$tmpdir")
-        for i in "${!MIRRORS[@]}"; do
-            ( measure_speed "${MIRRORS[$i]}/${sample}" >"${tmpdir}/${i}" ) \
-                </dev/null 2>/dev/null 9>&- &
-            pids+=("$!")
-        done
-        for i in "${!MIRRORS[@]}"; do
-            wait "${pids[$i]}" 2>/dev/null || true
-            s=$(cat "${tmpdir}/${i}" 2>/dev/null || true)
-            [[ "$s" =~ ^[0-9]+$ ]] || s=0
-            if (( s > best_speed )); then
-                best_speed="$s"
-                best="${MIRRORS[$i]}"
-            fi
-        done
-        rm -rf -- "$tmpdir"
-    else
-        for m in "${MIRRORS[@]}"; do
-            s=$(measure_speed "${m}/${sample}")
-            if (( s > best_speed )); then
-                best_speed="$s"
-                best="$m"
-            fi
-        done
-    fi
+    for m in "${MIRRORS[@]}"; do
+        s=$(measure_speed "${m}/${sample}")
+        if (( s > best_speed )); then
+            best_speed="$s"
+            best="$m"
+        fi
+    done
 
     if (( best_speed == 0 )); then
         log_error "直连与镜像均不可用，请检查网络"
@@ -848,21 +872,44 @@ pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
 }
 
 # 单次下载尝试，成功且非空才算通过。
-fetch_to() { # $1=url $2=输出文件
-    local url="$1" out="$2"
-    http_download "$url" "$out" 900 || return 1
+fetch_to() { # $1=url $2=输出文件 $3=大小上限（字节）
+    local url="$1" out="$2" max="${3:-5242880}" timeout=120
+    # 超时分档：小文件（脚本/配置/服务）120 秒足够；大资产（内核/面板）放宽，
+    # 卡死源由 http_download 的低速中止兜底，不占满总超时。
+    (( max > 5242880 )) && timeout=900
+    http_download "$url" "$out" "$timeout" "$max" || return 1
     [[ -s "$out" ]]
+}
+
+# 下载内容校验：非空、不超上限、不是 HTML 错误页（本项目下载物无 HTML）。
+# 只看传输层成功会把镜像 200 错误页当成功，坏源结论还被复用。
+valid_download() { # $1=文件 $2=大小上限（字节）
+    local file="$1" max="${2:-5242880}" size head_lc
+    [[ -s "$file" ]] || return 1
+    size=$(wc -c <"$file" 2>/dev/null | tr -d ' ')
+    [[ "$size" =~ ^[0-9]+$ ]] && (( size <= max )) || return 1
+    head_lc=$(head -c 512 "$file" 2>/dev/null | tr -d '\000' | tr '[:upper:]' '[:lower:]')
+    head_lc="${head_lc#"${head_lc%%[![:space:]]*}"}"
+    case "$head_lc" in
+        '<!doctype html'*|'<html'*|'<head'*) return 1 ;;
+    esac
+    return 0
 }
 
 # 统一下载：.part 临时文件 + 成功才 mv，直连失败自动换镜像重试。
 # $4=探测函数，大资产（二进制、面板包）必须传 probe_asset，避免全量 GET 探测拖慢或误判。
-download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
-    local url="$1" dest="$2" desc="${3:-文件}" probe="${4:-probe_url}"
-    local resolved attempt m
-    local -a attempts=()
+download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数 $5=大小上限
+    local url="$1" dest="$2" desc="${3:-文件}" probe="${4:-probe_url}" max="${5:-0}"
+    local resolved attempt m part
+    local -a attempts=() ordered=()
 
-    # 登记 .part，中断时由 cleanup 一并清理，避免残留半截文件
-    tmp_files+=("${dest}.part")
+    if (( max == 0 )); then
+        if [[ "$probe" == "probe_asset" ]]; then
+            max=209715200
+        else
+            max=5242880
+        fi
+    fi
 
     if ! resolve_url "$url" "$probe"; then
         log_error "${desc}地址解析失败：${url}"
@@ -870,21 +917,36 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
     fi
     resolved="$resolved_url"
 
-    # 首选源实际拉不动时依次换备用源：直连与各镜像都试一遍，
-    # 成功后把结论记为本轮已验证，后续文件直接复用、不再探测。
+    # 首选源实际拉不动或内容不对时依次换备用源，成功后把结论记为
+    # 本轮已验证，后续文件直接复用。已知直连不通时直连排最后，不白等。
     attempts+=("$resolved")
-    [[ "$resolved" == "$url" ]] || attempts+=("$url")
-    for m in "${MIRRORS[@]}"; do
-        [[ "${m}/${url}" == "$resolved" ]] || attempts+=("${m}/${url}")
+    if [[ "$use_cdn" == true ]]; then
+        ordered=("${MIRRORS[@]}" "")
+    else
+        ordered=("" "${MIRRORS[@]}")
+    fi
+    for m in "${ordered[@]}"; do
+        if [[ -n "$m" ]]; then
+            [[ "${m}/${url}" == "$resolved" ]] || attempts+=("${m}/${url}")
+        else
+            [[ "$url" == "$resolved" ]] || attempts+=("$url")
+        fi
     done
+
+    # .part 用 mktemp 不可预测后缀：固定路径可被预埋符号链接截断目标
+    part=$(mktemp "${dest}.part.XXXXXX" 2>/dev/null) || {
+        log_error "${desc}无法创建临时文件：${dest}.part.*"
+        return 1
+    }
+    tmp_files+=("$part")
 
     for attempt in "${attempts[@]}"; do
         if [[ "$attempt" != "$resolved" ]]; then
             log_warn "${desc}改用备用源重试"
         fi
         log_debug "下载地址：${desc} <- ${attempt}"
-        if fetch_to "$attempt" "${dest}.part"; then
-            if ! mv -f -- "${dest}.part" "$dest"; then
+        if fetch_to "$attempt" "$part" "$max" && valid_download "$part" "$max"; then
+            if ! mv -f -- "$part" "$dest"; then
                 log_error "${desc}下载完成但移动到目标位置失败：${dest}"
                 return 1
             fi
@@ -904,10 +966,13 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
             fi
             return 0
         fi
+        rm -f -- "$part"
+        part=$(mktemp "${dest}.part.XXXXXX" 2>/dev/null) || break
+        tmp_files+=("$part")
     done
 
     source_decided=0
-    rm -f -- "${dest}.part"
+    rm -f -- "$part"
     log_error "${desc}下载失败"
     return 1
 }
@@ -917,10 +982,22 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数
 # 20MB+ 的响应会在 --max-time 内超时，反而把存在的资产误判为不存在。
 probe_asset() {
     local url="$1"
-    http_head "$url" 12 && return 0
+    http_head "$url" 6 && return 0
     # 部分镜像不支持 HEAD，退回范围请求兜底
-    [[ "$(http_range_size "$url" 1 15)" != "0" ]]
+    [[ "$(http_range_size "$url" 1 8)" != "0" ]]
 }
+
+# 内核资产存在性：直连与全部镜像并行竞速探测，任一可达即存在。
+# 只探直连+镜像1 时，镜像2 可用也会误报未找到安装包。
+asset_exists() { # $1=url
+    local -a cands=("$1")
+    local m
+    for m in "${MIRRORS[@]}"; do
+        cands+=("${m}/$1")
+    done
+    race_probe probe_asset "${cands[@]}"
+}
+
 
 # 识别系统架构：uname -m → mihomo 资产架构标识，不支持的架构给出明确提示。
 # 仅保留主流架构：x86_64 / i686 / aarch64 / armv7l / s390x。
@@ -964,22 +1041,23 @@ channel_name() { # $1=通道 → 显示名
 }
 
 # 获取测试版版本号。
-fetch_alpha_version() { # --fail + 格式校验；复用源失效时清结论换源重试一次
-    local v attempt
+fetch_alpha_version() { # --fail + 格式校验；失败时排除刚失败的源重试一次
+    local v="" attempt failed_prefix exclude=""
     for attempt in 1 2; do
-        if ! resolve_url "$MIHOMO_VERSION_URL"; then
+        if ! resolve_url "$MIHOMO_VERSION_URL" probe_url "$exclude"; then
             return 1
         fi
+        failed_prefix="$url_prefix"
         v=$(http_get "$resolved_url" 10 30) || v=""
         v=$(printf '%s' "$v" | tr -d '[:space:]')
         if valid_version "$v"; then
             printf '%s' "$v"
             return 0
         fi
-        # 首次失败且用的是复用结论：清掉重探换源；已是新探测结果则不再重试
-        if (( attempt == 1 && source_decided )); then
+        # 排除刚失败的源再试：内容层坏源探测仍成功，不排除会重选同源
+        if (( attempt == 1 )); then
+            exclude="$failed_prefix"
             source_decided=0
-            url_prefix=""
             continue
         fi
         break
@@ -1077,39 +1155,46 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
     if [[ "$channel" == "alpha" ]]; then
         # 测试版：上游 Prerelease-Alpha 提供 checksums.txt，沿用原方案，不做改动
         sums_url="${MIHOMO_RELEASE}/Prerelease-Alpha/checksums.txt"
-        sums=$(http_get "$sums_url" 8 30 2>/dev/null || true)
-        if [[ -z "$sums" ]]; then
-            local attempt
-            for attempt in 1 2; do
-                if resolve_url "$sums_url" 2>/dev/null; then
-                    sums=$(http_get "$resolved_url" 8 30 2>/dev/null || true)
-                    if [[ -n "$sums" && "$resolved_url" != "$sums_url" ]]; then
-                        log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
-                    fi
+        local attempt failed_prefix exclude=""
+        for attempt in 1 2; do
+            if (( attempt == 1 )); then
+                sums=$(http_get "$sums_url" 8 30 2>/dev/null || true)
+                failed_prefix=""
+            elif resolve_url "$sums_url" probe_url "$exclude" 2>/dev/null; then
+                failed_prefix="$url_prefix"
+                sums=$(http_get "$resolved_url" 8 30 2>/dev/null || true)
+                if [[ -n "$sums" && "$resolved_url" != "$sums_url" ]]; then
+                    log_warn "checksums.txt 直连取不到，改从镜像获取：只能防下载损坏，不能防镜像被篡改"
                 fi
-                [[ -n "$sums" ]] && break
-                # 复用结论的源取不到时清掉重探换源，能拿到就不跳过校验
-                if (( attempt == 1 && source_decided )); then
+            else
+                sums=""
+            fi
+            if [[ -n "$sums" ]]; then
+                expect=$(printf '%s\n' "$sums" | awk -v n="$name" '
+                    {
+                        sub(/\r$/, "")
+                        f = $NF
+                        sub(/^\*/, "", f)
+                        sub(/^\.\//, "", f)
+                        if (f == n) { print tolower($1); exit }
+                    }
+                ')
+            fi
+            [[ -n "$expect" ]] && break
+            # 取不到或内容不对（错误页）：排除刚失败的源换源重试，
+            # 能拿到就不跳过校验；复用坏源探测仍成功，不排除会重选同源
+            if (( attempt == 1 )); then
+                if (( source_decided )); then
+                    exclude="$url_prefix"
                     source_decided=0
-                    url_prefix=""
-                    continue
+                else
+                    exclude="$failed_prefix"
                 fi
-                break
-            done
-        fi
-        # 兼容常见格式：<hash>  <file>、<hash> *<file>、<hash>  ./<file>；
-        # 并去掉行尾 CR（上游校验文件可能是 CRLF，否则 $NF 会带上 \r 导致匹配失败）
-        if [[ -n "$sums" ]]; then
-            expect=$(printf '%s\n' "$sums" | awk -v n="$name" '
-                {
-                    sub(/\r$/, "")
-                    f = $NF
-                    sub(/^\*/, "", f)
-                    sub(/^\.\//, "", f)
-                    if (f == n) { print tolower($1); exit }
-                }
-            ')
-        fi
+                sums=""
+                continue
+            fi
+            break
+        done
         if [[ -z "$expect" ]]; then
             log_warn "无法获取 checksums.txt，跳过完整性校验"
             return 0
@@ -2539,7 +2624,7 @@ fetch_mihomo_binary() { # $1=已查到的版本号（可选）
     # 逐个候选探测：amd64 先试 compatible 变体，未发布时回退普通变体
     for c in "${cands[@]}"; do
         url=$(binary_asset_url "${c}.gz")
-        if probe_asset "$url" || probe_asset "${MIRRORS[0]}/${url}"; then
+        if asset_exists "$url"; then
             base="$c"
             break
         fi
@@ -2961,6 +3046,7 @@ uninstall_mihomo() {
     fi
     # 重装时暂存的旧目录（成功安装后也会保留，可能含用户旧配置），随卸载一并清除
     if [[ -d "$old" ]]; then
+        log_warn "将一并删除暂存的旧目录（含可能的旧配置）：${old}"
         rm -rf -- "$old" || failures=$((failures + 1))
         log_info "已移除暂存目录：${old}"
     fi
@@ -3137,42 +3223,51 @@ extract_header_version() {
 # 返回：网络失败或响应非法时返回非 0。
 fetch_pinned_commit() {
     local repository="${1:-}"
-    local refs_url
-    local api_url
-    local response
-    local commit_sha
+    local prefix commit_sha response
+    local -a ordered=()
 
     if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
         return 1
     fi
 
-    # 首选 Git 智能 HTTP 的 info/refs：走 github.com 本体，不占 api.github.com
-    # 未认证限额（60 次/小时/IP，共享出口 IP 很容易被别人用满而返回 403），
-    # 也不依赖 jq/git，curl 或 wget 任一即可。响应是 pkt-line 格式，
-    # 每行带 4 位长度前缀，HEAD 行后有 NUL 分隔的能力列表，
-    # 先把 NUL 换成换行再匹配 main 行；长度前缀与 SHA 同为十六进制字符，
-    # 靠「40 位 + 空格 + refs/heads/main + 行尾」锚定（不锚行尾会把
-    # maintenance / main-fix 误当 main）；awk 消费全部输入只取首个匹配，
-    # 避免 head 提前关管道在 pipefail 下因 SIGPIPE 丢掉已抓到的 SHA。
-    refs_url="https://github.com/${repository}.git/info/refs?service=git-upload-pack"
-    commit_sha="$(http_get "$refs_url" 10 30 \
-        | tr '\0' '\n' \
-        | awk '!found && match($0, /[0-9a-f]{40} refs\/heads\/main$/) { print substr($0, RSTART, 40); found = 1 }')" || commit_sha=""
-    if [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
-        printf '%s\n' "$commit_sha"
-        return 0
+    # 已知直连不通时镜像在前，不先白等直连；单次超时收紧到 10 秒。
+    if [[ "$use_cdn" == true ]]; then
+        ordered=("${MIRRORS[@]}" "")
+    else
+        ordered=("" "${MIRRORS[@]}")
     fi
 
-    # 兜底：github.com 不可达但 api.github.com 可达时仍走旧接口（需要 jq 解析）。
+    # 首选 Git 智能 HTTP 的 info/refs：走 github.com 本体，不占 api.github.com
+    # 未认证限额（60 次/小时/IP，共享出口 IP 很容易被别人用满而返回 403），
+    # 也不依赖 jq/git，curl 或 wget 任一即可。直连失败时试镜像前缀，
+    # 受限网络下也能锁定。响应是 pkt-line 格式，每行带 4 位长度前缀，
+    # HEAD 行后有 NUL 分隔的能力列表，先把 NUL 换成换行再匹配 main 行；
+    # 长度前缀与 SHA 同为十六进制字符，靠「40 位 + 空格 + refs/heads/main
+    # + 行尾」锚定（不锚行尾会把 maintenance / main-fix 误当 main）；
+    # awk 消费全部输入只取首个匹配，避免 head 提前关管道在 pipefail 下
+    # 因 SIGPIPE 丢掉已抓到的 SHA。
+    for prefix in "${ordered[@]}"; do
+        commit_sha="$(http_get "${prefix:+${prefix}/}https://github.com/${repository}.git/info/refs?service=git-upload-pack" 4 10 \
+            | tr '\0' '\n' \
+            | awk '!found && match($0, /[0-9a-f]{40} refs\/heads\/main$/) { print substr($0, RSTART, 40); found = 1 }')" || commit_sha=""
+        if [[ "$commit_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' "$commit_sha"
+            return 0
+        fi
+    done
+
+    # 兜底：info/refs 不可达时走 api.github.com（需要 jq 解析），同样试镜像。
     command_exists jq || return 1
-    api_url="https://api.github.com/repos/${repository}/commits/main"
-    if ! response="$(http_get "$api_url" 10 30)"; then
-        return 1
-    fi
-    if ! commit_sha="$(jq -er '.sha | strings | select(test("^[0-9a-f]{40}$"))' <<<"$response" 2>/dev/null)"; then
-        return 1
-    fi
-    printf '%s\n' "$commit_sha"
+    for prefix in "${ordered[@]}"; do
+        if ! response="$(http_get "${prefix:+${prefix}/}https://api.github.com/repos/${repository}/commits/main" 4 10)"; then
+            continue
+        fi
+        if commit_sha="$(jq -er '.sha | strings | select(test("^[0-9a-f]{40}$"))' <<<"$response" 2>/dev/null)"; then
+            printf '%s\n' "$commit_sha"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # 更新管理脚本自身：锁定地址 → 下载 → 静态校验 → 版本比较 → 备份 → 原子替换 → 复核。
