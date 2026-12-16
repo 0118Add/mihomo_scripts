@@ -3,19 +3,14 @@
 # --------------------------------------------------
 # name   : install.sh
 # desc   : 一键安装 mihomo 内核、系统服务与管理面板并生成订阅配置
-# date   : 2026-12-16 19:06:25
+# date   : 2026-12-16 19:15:32
 # author : ChatGPT JK789
-# ver    : 2.6.22
+# ver    : 2.6.23
 # --------------------------------------------------
 
-# 与 mihomo.sh 共用同名函数，改动需同步两份；
-# main / usage / print_header 因入口职责不同各自实现，不参与同步。
-# 脚本发布通道固定为 main：安装、更新与配套文件一律取自 main 分支。
-# mihomo 内核通道（stable / alpha）与脚本发布通道相互独立，由 --channel 选择。
+# 与 mihomo.sh 共用同名函数，改动同步两份；脚本固定取 main，内核通道独立
 
-# 必须用 bash 运行：dash/sh 不支持 pipefail、[[ ]] 与进程替换。
-# 该守卫必须早于 set -Eeuo pipefail，否则在 sh 下会先抛出晦涩的 set 报错，
-# 因此刻意使用单括号 [ ]。
+# 必须用 bash 运行（守卫在 set 之前，用单括号）
 if [ -z "${BASH_VERSION:-}" ]; then
     printf '%s\n' '错误：请使用 bash 运行本脚本' >&2
     exit 1
@@ -36,7 +31,7 @@ if (( EUID != 0 )); then
 fi
 
 # 声明当前脚本版本，必须与文件头 ver 完全一致。
-readonly SCRIPT_VERSION="2.6.22"
+readonly SCRIPT_VERSION="2.6.23"
 
 # 收紧新建文件的默认权限：配置与临时文件只允许属主访问。
 umask 077
@@ -68,8 +63,7 @@ readonly MIHOMO_VERSION_URL="${MIHOMO_RELEASE}/Prerelease-Alpha/version.txt"
 readonly MIHOMO_API="https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
 readonly MIHOMO_API_TAGS="https://api.github.com/repos/MetaCubeX/mihomo/releases/tags"
 readonly WEBUI_URL="https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
-# proxy-providers 段头正则的唯一定义：允许行尾注释。grep 直接用，awk 经 -v re_pp 传入，
-# 改段头判定规则只改这一处，不要在各函数里再抄一份字面量。
+# proxy-providers 段头正则唯一定义，改判定只改这里
 readonly RE_PROXY_PROVIDERS='^proxy-providers:[[:space:]]*(#.*)?$'
 
 readonly MIRRORS=("https://gh-proxy.com" "https://github.boki.moe")
@@ -103,8 +97,7 @@ active_job_pids=()  # 竞速探测子进程登记：信号退出时 cleanup 据�
 lock_held_dir=""       # 本进程创建（或 exec 接管）的目录锁路径，cleanup 时删除；借用父进程锁时为空
 self_installer=""      # 本次运行的安装脚本绝对路径，由 resolve_self_path 在 cd 之前填充
 
-# 颜色常量由 setup_colors 按终端能力初始化，默认全部为空字符串，
-# 以保证严格模式下取值安全，且非交互环境下不输出 ANSI 控制字符。
+# 颜色常量默认空，setup_colors 初始化
 COLOR_RESET=''
 COLOR_RED=''
 COLOR_GREEN=''
@@ -113,9 +106,7 @@ COLOR_BLUE=''
 COLOR_CYAN=''
 COLOR_GRAY=''
 
-# 根据终端能力和 NO_COLOR 初始化颜色。
-# stdout 与 stderr 都必须是交互终端才启用，避免任一输出流被重定向时把转义符写入文件；
-# NO_COLOR 只要存在（包括空值）就禁用；TERM 为 dumb 或缺失时同样禁用。
+# 按终端与 NO_COLOR 初始化颜色
 setup_colors() {
     if [[ -t 1 && -t 2 && -z "${NO_COLOR+x}" && -n "${TERM:-}" && "$TERM" != 'dumb' ]]; then
         COLOR_RESET=$'\033[0m'
@@ -128,9 +119,7 @@ setup_colors() {
     fi
 }
 
-# 安装过程不生成日志文件：所有信息与错误都直接输出到 stderr，
-# 终端里的可见输出就是唯一诊断依据，避免日志与屏幕内容重复。
-# 输出普通信息日志；日志统一写入 stderr，避免污染可供管道消费的 stdout。
+# 日志只输出 stderr，不生成日志文件
 log_info() {
     printf '%s[INFO]%s %s\n' "$COLOR_BLUE" "$COLOR_RESET" "$*" >&2
 }
@@ -157,8 +146,7 @@ log_debug() {
     fi
 }
 
-# 输出错误并立即终止脚本；仅脚本入口层允许调用。
-# 副作用：向 stderr 输出错误并以状态码 1 退出。
+# 输出错误并退出（仅入口层）
 die() {
     log_error "$*"
     exit 1
@@ -186,10 +174,7 @@ kv() {
     printf '%s%s%s %s\n' "$COLOR_CYAN" "$label" "$COLOR_RESET" "$value"
 }
 
-# 清理脚本运行期间登记的临时文件与临时目录，并释放本进程持有的目录锁。
-# 只删除 tmp_files 中登记且由本脚本创建的对象，避免误删用户既有文件。
-# 目录锁只删自己创建（或 exec 接管）的那把：借用父进程锁的子安装器 lock_held_dir
-# 为空，不会误删父进程的锁；flock 随进程退出自动释放，无需处理。
+# 清理登记的临时文件与自持目录锁
 cleanup() {
     local temp_path job_pid
     for job_pid in "${active_job_pids[@]}"; do
@@ -214,8 +199,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# 安装流程总步骤数，用于 step 输出进度序号；必须与 install_mihomo 中的 step 调用次数一致
-# （tests/smoke.sh 会比对两处数量，改流程时同步改这里）。
+# 总步骤数，与 install_mihomo 的 step 调用次数一致（smoke 比对）
 readonly STEP_TOTAL=10
 step_cur=0
 
@@ -230,9 +214,7 @@ cmd_row() {
     printf '%s%-15s%s%s\n' "$COLOR_GREEN" "$1" "$COLOR_RESET" "$2"
 }
 
-# 打印脚本启动标题，与 Backup_Win 等非管理脚本保持同一标题格式：
-# 双线 → 名称/作者（标签青色、顶格）→ 单线 → 说明（标签青色）→ 双线。
-# 标题只包含名称、版本与用途，不显示任何文件系统路径。
+# 启动标题
 print_script_header() {
     hreq
     printf '%s名  称%s %s v%s\n' "$COLOR_CYAN" "$COLOR_RESET" "$SCRIPT_NAME" "$SCRIPT_VERSION"
@@ -242,15 +224,8 @@ print_script_header() {
     hreq
 }
 
-# 防止两个窗口同时操作互相覆盖：整个脚本只允许一个实例在改系统。
-# 锁放在 root 独占目录 /run/mihomo-scripts（700）：/run/lock 所有人可写，
-# 低权限进程可预埋符号链接，让 root 打开锁文件时截断目标文件，故不用。
-# flock 可用时用描述符 9 持锁；不可用时（精简系统）退化为 mkdir 原子锁，
-# 锁目录内写 pid 文件标明持有者；锁在 /run 下，重启自动清。
-# 继承判断不只看环境变量：flock 模式验证描述符 9 确实指向锁文件，目录锁
-# 模式验证 pid 文件。菜单重装的子安装器借用父进程的锁（不负责删除），
-# 自更新/重装 exec 换进程后同 pid 接管并负责删除；预先导出 MH_LOCK_HELD=1
-# 而没有真实锁的，一律按未持锁处理。
+# 运行锁：单实例，锁在 /run/mihomo-scripts，flock 不可用退化目录锁
+# 借用父锁不删除，exec 接管负责删除，假锁不认
 acquire_lock() {
     local lock_home="/run/mihomo-scripts"
     local lock_file="${lock_home}/lock" lock_dir="${lock_home}/lock.d"
@@ -262,8 +237,7 @@ acquire_lock() {
             && [[ "$(readlink /proc/$$/fd/9 2>/dev/null)" == "$lock_file" ]]; then
             return 0
         fi
-        # 目录锁继承：pid 与本进程相同是 exec 接管（负责删除），
-        # 与父进程相同是子安装器借用（不删除）；其余情况不认。
+        # 目录锁继承：exec 接管负责删，子安装器借用不删
         if [[ "${MH_LOCK_DIR_HELD:-}" == "$lock_dir" && -d "$lock_dir" && ! -L "$lock_dir" ]]; then
             owner_pid=$(cat "${lock_dir}/pid" 2>/dev/null || true)
             if [[ "$owner_pid" == "$$" ]]; then
@@ -291,8 +265,7 @@ acquire_lock() {
             || { [[ -e "$lock_file" ]] && [[ ! -f "$lock_file" || ! -O "$lock_file" ]]; }; then
             die "锁文件 ${lock_file} 异常（符号链接或属主非 root），请检查后重试"
         fi
-        # 先在子 shell 里试开：exec 重定向失败会让非交互 shell 直接退出，|| 救不回来。
-        # 用 >> 追加打开，不截断文件内容。
+        # 子 shell 试开锁文件，追加打开不截断
         if (exec 9>>"$lock_file") 2>/dev/null; then
             exec 9>>"$lock_file"
             if ! flock -n 9; then
@@ -305,8 +278,7 @@ acquire_lock() {
     fi
 
     if ! mkdir "$lock_dir" 2>/dev/null; then
-        # 存活检查：持有者 pid 已不存在说明是异常退出残留，清掉重试一次；
-        # pid 还活着（或读不到）一律按占用处理，不抢锁。
+        # 残留锁清理重试，占用不抢
         owner_pid=$(cat "${lock_dir}/pid" 2>/dev/null || true)
         if [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null \
             && mv -- "$lock_dir" "${lock_dir}.stale.$$" 2>/dev/null; then
@@ -325,12 +297,10 @@ acquire_lock() {
 # 检查指定命令是否可用。
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
-# 是否处于交互终端：curl | bash 等管道场景下为假，
-# 各交互点据此取默认值，避免 read 遇 EOF 直接退出。
+# 是否交互终端，管道场景取默认值
 is_interactive() { [[ -t 0 ]]; }
 
-# 把 $0 绝对化并缓存到 self_installer。
-# 必须在任何 cd 之前调用：prepare_dirs 会 cd 到 ROOT_DIR，之后相对路径 $0 就失效了。
+# 缓存 $0 绝对路径（cd 前调用）
 resolve_self_path() {
     local p="${0:-}" dir
     [[ -n "$p" && "$p" != -* ]] || return 0
@@ -339,8 +309,7 @@ resolve_self_path() {
     self_installer="${dir}/$(basename -- "$p")"
 }
 
-# 安装成功后删除本次运行的安装脚本。
-# 任一守卫不满足就跳过——宁可保留也不误删（尤其不能删掉仓库源码或调用者的脚本）
+# 安装成功后删自身，守卫不满足跳过
 remove_installer() {
     local self="$self_installer" name
     [[ -n "$self" ]] || return 0
@@ -373,10 +342,7 @@ remove_installer() {
     return 0
 }
 
-# 原子替换文件：先在同一目录生成唯一临时文件写入内容，再 mv 覆盖目标。
-# 参数：$1 表示源文件，$2 表示目标文件，$3 表示目标权限（默认 644）。
-# 返回：成功返回 0，任一步失败返回 1；失败时不会留下临时文件。
-# 副作用：覆盖目标文件，调用方必须自行完成备份与内容校验。
+# 原子替换文件
 atomic_install() {
     local source_file="$1"
     local target_file="$2"
@@ -413,8 +379,7 @@ read_input() { # $1=变量名 $2=提示语
     printf -v "$target_var" '%s' "$input_value"
 }
 
-# 交互确认：回车取默认值；只有精确的 y/yes（大小写不敏感）为是，
-# yeah、yolo 这类以 y 开头的输入一律为否，避免误触危险操作。
+# 交互确认，只有 y/yes 为是
 confirm() { # $1=提示语 $2=默认值
     local prompt="$1" default_answer="${2:-n}" answer=""
     read_input answer "${COLOR_CYAN}${prompt}${COLOR_RESET} "
@@ -437,8 +402,7 @@ sanitize_yaml() {
     printf '%s' "$v"
 }
 
-# YAML 双引号值完整转义（面板密钥用：控制字符写成转义序列，读回时原样还原，
-# 不能像 sanitize_yaml 那样压成空格，否则沿用旧密钥会悄悄改变密钥本身）。
+# YAML 双引号完整转义（密钥用）
 escape_yaml_dq() {
     local v="$1"
     v=${v//\\/\\\\}
@@ -454,8 +418,7 @@ escape_yaml_dq() {
     printf '%s' "$v"
 }
 
-# 发行版识别：先按 ID 匹配，再按 ID_LIKE 回退，覆盖各发行版衍生版本。
-# 未识别的发行版不再直接退出，而是降级为"不自动装依赖"，工具齐全时仍可安装。
+# 发行版识别，未识别降级不装依赖
 detect_distro() {
     [[ -r /etc/os-release ]] || die "无法识别系统类型：缺少 /etc/os-release"
     # shellcheck disable=SC1091
@@ -545,9 +508,7 @@ pkg_iproute_name() {
     esac
 }
 
-# 探测资产是否存在：先 HEAD 取状态码，不把 20MB+ 的响应体拉下来。
-# 不用 --range 打头，是因为部分镜像/CDN 忽略 Range 而直接返回整包，
-# 20MB+ 的响应会在 --max-time 内超时，反而把存在的资产误判为不存在。
+# HEAD 探测资产存在，不拉响应体
 probe_asset() {
     local url="$1"
     http_head "$url" 6 && return 0
@@ -555,8 +516,7 @@ probe_asset() {
     [[ "$(http_range_size "$url" 1 8)" != "0" ]]
 }
 
-# 内核资产存在性：直连与全部镜像并行竞速探测，任一可达即存在。
-# 只探直连+镜像1 时，镜像2 可用也会误报未找到安装包。
+# 内核资产并行竞速探测
 asset_exists() { # $1=url
     local -a cands=("$1")
     local m
@@ -566,8 +526,7 @@ asset_exists() { # $1=url
     race_probe probe_asset "${cands[@]}"
 }
 
-# 下载器守卫：curl 与 wget 至少要有其一，否则后续下载全部无法进行。
-# 用户能把脚本取回来就说明有其中一个，缺哪个按包管理器提示。
+# curl/wget 至少其一
 require_downloader() {
     if command_exists curl || command_exists wget; then
         return 0
@@ -586,8 +545,7 @@ require_downloader() {
     die "未检测到 curl / wget，本脚本的下载功能依赖其中之一，请先安装后重试"
 }
 
-# 命令所属包名：flock 在 util-linux（Alpine 为 util-linux-misc），
-# pgrep 在 procps 系，其余与命令同名。
+# 命令所属包名
 pkg_name_for() { # $1=命令
     case "$1" in
         flock)
@@ -603,11 +561,7 @@ pkg_name_for() { # $1=命令
     esac
 }
 
-# 安装运行依赖：只装缺失的，不整组重装（curl/wget 由 require_downloader
-# 保证有其一，都不自动安装；也不含 yq/git/nano）。
-# 必需工具（unzip/gzip/jq）装不上就在改系统（sysctl/服务/配置）前中止；
-# flock 缺失有目录锁退化、pgrep 缺失有 /proc 兜底，只警告不中止。
-# Arch 不做部分升级：有缺失就中止并提示先完整升级，不自动 pacman -Syu。
+# 只装缺失依赖；必需工具装不上中止，flock/pgrep 只警告；Arch 不部分升级
 install_dependencies() {
     local -a want_pkgs=() miss=()
     local t tz_pkg=""
@@ -635,8 +589,7 @@ install_dependencies() {
     if [[ "$pkg_mgr" == "none" ]]; then
         log_warn "跳过依赖安装（未识别的包管理器），缺失：${want_pkgs[*]}"
     elif [[ "$pkg_mgr" == "pacman" ]]; then
-        # Arch 部分升级不受官方支持：不先完整升级就 pacman -S 可能弄坏系统。
-        # 不替用户自动 -Syu（耗时且可能要处理冲突），中止并给出明确指令。
+        # Arch 不自动 -Syu，中止提示
         log_error "缺少依赖：${want_pkgs[*]}"
         die "Arch 请先完整升级再装依赖：pacman -Syu ${want_pkgs[*]}，然后重新运行安装脚本"
     else
@@ -660,11 +613,7 @@ install_dependencies() {
     log_success "运行依赖已就绪"
 }
 
-# 有 curl 用 curl，没有则退回 wget：两种工具的参数差异在本层屏蔽，
-# 上层只描述"要什么"，不关心"用什么"。
-# curl / wget 都不自动安装——用户能把脚本取回来，说明至少有一个；
-# 两个都没有时由 require_downloader 提前中止并给出安装命令。
-# 有 curl 时走 curl 分支，保留原有的重试与超时策略。
+# curl 优先，无则 wget
 
 # 取回内容写到标准输出：$1=URL $2=连接超时 $3=总超时。
 http_get() {
@@ -675,9 +624,7 @@ http_get() {
     fi
 }
 
-# 下载到文件：$1=URL $2=输出文件 $3=总超时 $4=大小上限（字节，0=不限）。
-# 低速中止防卡死源占满总超时（1KB/s 持续 60 秒才中止，不误杀正常慢速）；
-# wget 的 --timeout 是单次读写超时，涓流卡死同样会被中止。关 fd9 不继承运行锁。
+# 下载到文件，低速中止，关 fd9 不继承锁
 http_download() {
     if command_exists curl; then
         local -a size_opt=()
@@ -689,8 +636,7 @@ http_download() {
     fi
 }
 
-# 探测可达性：完整请求但丢弃响应体。
-# 不用 HEAD，是因为部分服务器不支持 HEAD 会直接返回错误，反而误判为不可达。
+# 探测可达性，不用 HEAD
 http_probe() { # $1=URL $2=总超时
     if command_exists curl; then
         curl -fsS --proto '=https' --proto-redir '=https' -o /dev/null --connect-timeout 3 --max-time "$2" "$1" 2>/dev/null
@@ -728,16 +674,14 @@ http_range_size() { # $1=URL $2=字节数 $3=总超时
     printf '%s' "${n// /}"
 }
 
-# 读取重定向目标地址：正式版版本号的兜底获取方式。
-# wget 的响应头行首有两个空格，且重定时会附 " [following]" 后缀，都要剥掉。
+# 读重定向目标（版本号兜底）
 http_redirect() { # $1=URL $2=总超时
     if command_exists curl; then
         curl -sSI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{redirect_url}' \
             --connect-timeout 8 --max-time "$2" "$1" 2>/dev/null || true
     else
         local loc
-        # 不用 --max-redirect=0：BusyBox wget 不认这个选项。
-        # 让 wget 跟随跳转并打印每一跳的响应头，只取第一条 Location。
+        # wget 跟随跳转取第一条 Location
         loc=$(wget --server-response --spider --timeout="$2" -t 1 "$1" 2>&1 \
                 | sed -n 's/^[[:space:]]*[Ll]ocation: *//p' | head -n 1 | tr -d '\r' || true)
         printf '%s' "${loc%%[[:space:]]*}"
@@ -749,8 +693,7 @@ probe_url() {
     http_probe "$1" 8
 }
 
-# 终止后台探测及其子进程（curl/wget）：只 kill 子 shell 会留下孤儿进程继续占带宽，
-# 且可能继承运行锁描述符。按 /proc 父子关系自底向上终止。
+# 终止后台探测及子进程
 stop_job_tree() { # $1=pid
     local pid="$1" stat content rest child p i
     local -a tree=("$pid") frontier=("$pid") next=() fields=()
@@ -790,10 +733,7 @@ stop_job_tree() { # $1=pid
     done
 }
 
-# 并行竞速探测：全部候选同时探测，第一个成功者胜出并终止其余探测。
-# 串行探测在直连被墙时要逐个等满超时（check_network 最坏 3×8 秒、resolve_url
-# 最坏 3 个候选逐个超时），竞速后只等最快成功者，失败候选的超时不再叠加。
-# 成功时 race_winner 为胜出候选下标；全部失败返回 1。
+# 并行竞速探测，首个成功胜出
 race_probe() { # $1=探测函数 其余=候选 URL
     local probe="$1"
     shift
@@ -839,11 +779,9 @@ race_probe() { # $1=探测函数 其余=候选 URL
     done
 }
 
-# 探测直连是否可用，据此决定优先走直连还是镜像。三个目标并行竞速，
-# 任一可达即判定直连可用，不再逐个等满 8 秒超时。
+# 探测直连，三目标竞速
 check_network() {
-    # 重新探测即旧选源结论失效：不清的话 resolve_url 10 分钟内仍走旧源，
-    # 与本次探测结果脱节（日志说优先直连、实际仍走旧镜像）。
+    # 重新探测清旧选源结论
     source_decided=0
     url_prefix=""
     if race_probe probe_url "${PROBE_TARGETS[@]}"; then
@@ -855,19 +793,12 @@ check_network() {
     log_warn "直连探测失败，优先尝试镜像加速"
 }
 
-# 地址解析：直连与镜像并行竞速探测，最快可达者胜出，结果写入全局 resolved_url。
-# 不再用 resolved=$(resolve_url ...) 的子 shell 形式：那样 url_prefix 的选源结论
-# 带不回调用方，每个文件都要重新探测一遍。
-# $2=探测函数，默认 probe_url。probe_url 是全量 GET 且只等 8 秒，
-# 仅适用于小文件；大资产（内核二进制、面板压缩包）必须传 probe_asset，
-# 用 HEAD + Range 探测，否则慢速网络下会把可达地址误判为不可达。
+# 地址解析竞速，结果写 resolved_url；大资产传 probe_asset
 resolve_url() { # $1=url $2=探测函数 $3=排除的源前缀（重试时传刚失败的源），结果写入全局 resolved_url
     local url="$1" probe="${2:-probe_url}" exclude="${3:-}" m
     local -a cands=() prefixes=() ordered=()
     resolved_url=""
-    # 本轮已测速选源或已成功下载验证过：直接复用结论，不再逐文件重复探测。
-    # 若该源实际下载失败，download_file 会依次换备用源并更新结论；
-    # 排除的源正是复用结论时不复用，重新竞速且不把坏源放回候选。
+    # 复用选源结论，失败换源更新
     if (( source_decided && SECONDS - source_decided_at < 600 )) \
         && [[ -z "$exclude" || "$url_prefix" != "$exclude" ]]; then
         if [[ -n "$url_prefix" ]]; then
@@ -902,17 +833,14 @@ resolve_url() { # $1=url $2=探测函数 $3=排除的源前缀（重试时传刚
     resolved_url="${cands[$race_winner]}"
 }
 
-# 实测下载速度（KB/s），返回 0 表示不可用。
-# curl 分支用 --range 限取 1MB，按纯传输耗时（不含建连与跳转）计算；wget 不汇报耗时，
-# 改用 1 秒限时代理：取到的字节数即约等于 KB/s。
+# 实测下载速度 KB/s
 measure_speed() { # $1=url
     local url="$1" res got
     if command_exists curl; then
         res=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 4 --max-time 4 --range 0-1048575 \
                   -o /dev/null -w '%{size_download} %{time_total} %{time_starttransfer}' "$url" 2>/dev/null || true)
         [[ -n "$res" ]] || { printf '0'; return 0; }
-        # 只算真正传数据的时间（总耗时 - 首字节时间）：建连、TLS 握手和跳转是固定开销，
-        # 样本只有 1MB 时算进去会让速度明显偏低。
+        # 只算传输耗时
         awk -v r="$res" 'BEGIN {
             n = split(r, a, " ")
             if (n < 3 || a[1] + 0 < 65536) { print 0; exit }
@@ -929,8 +857,7 @@ measure_speed() { # $1=url
     printf '%d' "$(( got / 1024 ))"
 }
 
-# 按实测速度选源：直连够快就走直连，否则与镜像比速度取最快。
-# 解决"GitHub 直连可用但很慢"的场景 —— 仅判断可达性会误选慢速直连。
+# 按速度选源
 pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
     local sample="$1" d s m best="" best_speed=0
 
@@ -946,8 +873,7 @@ pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
         return 0
     fi
 
-    # 直连不够快时镜像逐个同条件测速：并行测会分摊带宽，
-    # 与单独测的直连比不公平（镜像速度被系统性低估）。
+    # 镜像逐个测速（并行分摊带宽不公平）
     best_speed="$d"
     for m in "${MIRRORS[@]}"; do
         s=$(measure_speed "${m}/${sample}")
@@ -978,15 +904,13 @@ pick_fastest_source() { # $1=样本 URL（建议传真实待下载文件）
 # 单次下载尝试，成功且非空才算通过。
 fetch_to() { # $1=url $2=输出文件 $3=大小上限（字节）
     local url="$1" out="$2" max="${3:-5242880}" timeout=120
-    # 超时分档：小文件（脚本/配置/服务）120 秒足够；大资产（内核/面板）放宽，
-    # 卡死源由 http_download 的低速中止兜底，不占满总超时。
+    # 超时分档：小文件 120 秒，大资产放宽
     (( max > 5242880 )) && timeout=900
     http_download "$url" "$out" "$timeout" "$max" || return 1
     [[ -s "$out" ]]
 }
 
-# 下载内容校验：非空、不超上限、不是 HTML 错误页（本项目下载物无 HTML）。
-# 只看传输层成功会把镜像 200 错误页当成功，坏源结论还被复用。
+# 下载内容校验：非空、不超上限、非 HTML
 valid_download() { # $1=文件 $2=大小上限（字节）
     local file="$1" max="${2:-5242880}" size head_lc
     [[ -s "$file" ]] || return 1
@@ -1000,9 +924,7 @@ valid_download() { # $1=文件 $2=大小上限（字节）
     return 0
 }
 
-# 统一下载：不可预测 .part 临时文件 + 内容校验通过才 mv，失败依次换源。
-# $4=探测函数，大资产（二进制、面板包）必须传 probe_asset，避免全量 GET 探测拖慢或误判；
-# $5=大小上限（字节），缺省按探测函数分档：大资产 200MB，其余 5MB。
+# 统一下载，校验通过才 mv，失败换源；大资产传 probe_asset
 download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数 $5=大小上限
     local url="$1" dest="$2" desc="${3:-文件}" probe="${4:-probe_url}" max="${5:-0}"
     local resolved attempt m part
@@ -1022,8 +944,7 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数 $5=大小�
     fi
     resolved="$resolved_url"
 
-    # 首选源实际拉不动或内容不对时依次换备用源，成功后把结论记为
-    # 本轮已验证，后续文件直接复用。已知直连不通时直连排最后，不白等。
+    # 首选源失败依次换备用源
     attempts+=("$resolved")
     if [[ "$use_cdn" == true ]]; then
         ordered=("${MIRRORS[@]}" "")
@@ -1082,10 +1003,7 @@ download_file() { # $1=url $2=目标路径 $3=描述 $4=探测函数 $5=大小�
     return 1
 }
 
-# 获取本机对外 IPv4：优先枚举全局地址，退回 ip route get。
-# 跳过 TUN 与容器虚拟网卡，避免拿到无法访问的虚拟地址。
-# 注意：TUN 模式下 `ip route get 1.1.1.1` 的 src 会返回 198.18.x.x 这类虚拟地址。
-# （mihomo 的 Meta 网卡），直接使用会得到无法访问面板的错误 IP。
+# 本机对外 IPv4，跳过 TUN/容器网卡
 detect_network_info() {
     local iface cidr
     # 菜单每次重绘都会调用：10 秒内复用上次结果，避免重复 ip 枚举
@@ -1114,10 +1032,7 @@ detect_network_info() {
     network_info_at="$SECONDS"
 }
 
-# 识别系统架构：uname -m → mihomo 资产架构标识，不支持的架构给出明确提示。
-# 仅保留主流架构：x86_64 / i686 / aarch64 / armv7l / s390x。
-# amd64 使用 compatible 变体，兼容不支持 v2/v3 指令集的老 CPU；
-# arm64 官方无 compatible 变体；armv8l 是 32 位用户空间的 ARMv8，仍取 armv7 资产。
+# 架构识别，amd64 用 compatible
 detect_arch() {
     arch_raw=$(uname -m)
     case "$arch_raw" in
@@ -1139,22 +1054,18 @@ sysctl_get() {
     sysctl -n "$1" 2>/dev/null || printf '0'
 }
 
-# 开启 IPv4/IPv6 转发，并写入 sysctl 持久化文件。
-# accept_ra=2：开启转发后内核默认不再接受路由器通告，靠 SLAAC 自动拿
-# IPv6 地址的机器重启后会丢地址；设 2 表示转发与接受通告两不误。
+# 开转发并持久化，accept_ra=2 保 SLAAC
 check_ip_forward() {
     local pair key val pat persist_ok=true sysctl_dir
 
-    # 持久化目录不可写时降级为仅本次生效，而不是直接崩溃。
-    # 用目录可写性判断，避免像 `: >>"$SYSCTL_FILE"` 那样探测时反而创建空文件。
+    # 持久化目录不可写降级仅本次生效
     sysctl_dir=$(dirname "$SYSCTL_FILE")
     if [[ ! -d "$sysctl_dir" || ! -w "$sysctl_dir" ]]; then
         persist_ok=false
         log_warn "无法写入 ${sysctl_dir}，IP 转发配置仅在本次运行生效"
     fi
 
-    # 运行时值与持久化解耦：运行时已开启（如 Docker 宿主）只跳过 sysctl -w，
-    # 持久化文件仍要写，否则卸载 docker 或重启后转发丢失
+    # 运行时与持久化解耦
     for pair in "net.ipv4.ip_forward=1" "net.ipv6.conf.all.forwarding=1" \
         "net.ipv6.conf.all.accept_ra=2" "net.ipv6.conf.default.accept_ra=2"; do
         key="${pair%%=*}"
@@ -1205,9 +1116,7 @@ service_do() { # $1=start|stop|restart
             systemctl "$1" mihomo
             ;;
         openrc)
-            # 关闭锁描述符 9：supervise-daemon 的 supervisor 是常驻进程，
-            # 继承了描述符就会一直占着运行锁，脚本退出后也进不来。
-            # systemd 由 init 拉起服务、不继承描述符，无此问题。
+            # 关锁描述符 9 防 supervisor 占锁
             rc-service mihomo "$1" 9>&-
             ;;
         *)
@@ -1256,10 +1165,7 @@ service_is_active() {
     esac
 }
 
-# 等待服务进入运行状态：systemd 处于 activating 时 is-active 返回非 0，
-# 启动稍慢就被单次判定为失败会导致配置被无谓回滚，故改为轮询。
-# 必须连续 10 次（0.2 秒间隔、跨度约 1.8 秒）都是运行中才算成功：Restart=always 下服务启动后很快崩溃时，
-# 状态会在"启动中/运行中"之间来回跳，只看到一次运行中不能说明服务稳定。
+# 轮询等服务运行，连续 10 次才算稳定
 wait_active() { # $1=最多等待秒数，默认 10
     local i ok=0 need=10 limit="${1:-10}" checks
     checks=$(( limit * 5 + need ))
@@ -1285,8 +1191,7 @@ log_view_cmd() {
     esac
 }
 
-# 版本号既可能是 1.19.2 这类语义化版本，也可能是 alpha-<哈希> 这类构建标识，
-# 因此只校验"可作为文件名且不含路径/引号/尖括号"，避免误杀合法版本。
+# 版本号只校验文件名安全
 valid_version() {
     local v="$1"
     [[ -n "$v" && ${#v} -le 64 ]] || return 1
@@ -1324,10 +1229,7 @@ fetch_alpha_version() { # --fail + 格式校验；失败时排除刚失败的源
     return 1
 }
 
-# 正式版版本号：优先 api.github.com 的 tag_name（v1.2.3 → 1.2.3）。
-# 该域名在部分网络下不可达，且未认证请求有 60 次/时的限流，
-# 因此增加 releases/latest 的 302 Location 兜底（走 github.com 本体，镜像可代理）。
-# 获取正式版版本号。
+# 正式版版本号，API 优先、302 兜底
 fetch_latest_version() { # 校验 null 与空值
     local v raw tag m
     # 直接请求、不先探测：先探测会让每次查询多花一次 API 配额（未认证 60 次/时）。
@@ -1358,13 +1260,7 @@ fetch_latest_version() { # 校验 null 与空值
     printf '%s' "$tag"
 }
 
-# 生成候选资产基名（不含 .gz），按优先级逐行输出。
-# 两种通道的命名差异：
-#   正式版 mihomo-linux-amd64-compatible-v<版本>
-#   测试版 mihomo-linux-amd64-compatible-alpha-<哈希>
-# amd64 优先 compatible 变体（兼容不支持 v2/v3 指令集的老 CPU），
-# 官方未发布该变体时回退到普通 amd64；arm64 无 compatible 变体，
-# 其余架构同样不带该后缀。
+# 候选资产基名，amd64 优先 compatible
 binary_asset_candidates() {
     if [[ "$arch" == "amd64" ]]; then
         if [[ "$channel" == "alpha" ]]; then
@@ -1407,10 +1303,7 @@ verify_binary() {
     fi
 }
 
-# 从 GitHub Release API 取正式版资产的官方 SHA256（asset.digest，形如 "sha256:..."）。
-# 上游正式版并未发布 checksums.txt，这是当前唯一权威的校验值来源，且与二进制同源。
-# 仅用于正式版；测试版仍走 Prerelease-Alpha/checksums.txt。
-# 输出小写十六进制摘要；jq 缺失、API 不可达、字段为空时输出空串。
+# 正式版 SHA256 取 API asset.digest
 fetch_asset_digest() { # $1=资产名（如 mihomo-linux-amd64-compatible-v<版本>.gz）
     local name="$1" raw d
     command_exists jq || return 0
@@ -1426,10 +1319,7 @@ fetch_asset_digest() { # $1=资产名（如 mihomo-linux-amd64-compatible-v<版�
     printf '%s' "${d,,}"
 }
 
-# 完整性校验：两个内核通道各有各的权威来源，互不影响。
-#   正式版 → GitHub API 的 asset.digest（上游未发布 checksums.txt）
-#   测试版 → Prerelease-Alpha/checksums.txt（沿用原方案）
-# 两者都不可用时降级为告警而不阻断安装，避免镜像/限流导致装不上。
+# 完整性校验，取不到降级告警不阻断
 verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd64-compatible-v<版本>.gz）
     local file="$1" name="$2" sums_url="" sums="" expect="" actual="" tool=""
 
@@ -1473,8 +1363,7 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
                 ')
             fi
             [[ -n "$expect" ]] && break
-            # 取不到或内容不对（错误页）：排除刚失败的源换源重试，
-            # 能拿到就不跳过校验；复用坏源探测仍成功，不排除会重选同源
+            # 校验取不到换源重试
             if (( attempt == 1 )); then
                 if (( source_decided )); then
                     exclude="$url_prefix"
@@ -1513,8 +1402,7 @@ verify_checksum() { # $1=本地文件 $2=资产文件名（如 mihomo-linux-amd6
     log_success "SHA256 校验通过"
 }
 
-# 回滚二进制到备份：失败时给出可手动执行的恢复命令，避免"已回滚"的错觉，
-# 也避免 set -e 在回滚中途退出（那会让终端提示与实际状态不一致）。
+# 回滚二进制，失败给手动恢复命令
 rollback_binary() { # $1=备份路径
     local bak="$1"
     if cp -f -- "$bak" "$BIN_FILE" && chmod +x "$BIN_FILE"; then
@@ -1525,8 +1413,7 @@ rollback_binary() { # $1=备份路径
     return 1
 }
 
-# 原子写版本记录：先写同目录临时文件再 mv 覆盖，写失败时旧记录保持完整，
-# 不会出现二进制已换新、记录却写一半的情况。调用方须在全部步骤成功后才调用。
+# 原子写版本记录，全部成功后调用
 write_version_file() { # $1=版本号
     local tmp
     tmp=$(mktemp "${ROOT_DIR}/.version.XXXXXX" 2>/dev/null) || return 1
@@ -1587,17 +1474,13 @@ install_binary() { # $1=新二进制路径
         return 1
     fi
 
-    # 覆盖安装时原服务是运行中的：先按现有配置拉起来，避免后续步骤失败后机器一直停服；
-    # 配置写入成功后还会再重启一次，多这一次重启不影响结果。
+    # 覆盖安装先按旧配置拉起服务
     if (( was_running )); then
         service_do start >/dev/null 2>&1 || log_warn "按现有配置启动失败，将在写入配置后再试一次"
     fi
 }
 
-# 下载、校验并安装 mihomo 内核。
-# 下载并校验 mihomo 二进制，解压到安装目录。
-# 依赖全局 channel / arch（调用前须先 detect_arch）；$1=调用方已查到的版本号（可选，
-# 传入则不再重复查询）；成功时写入全局 version 与 base（资产名），返回 0
+# 下载校验并安装内核
 fetch_mihomo_binary() { # $1=已查到的版本号（可选）
     local -a cands=()
     local c url gz
@@ -1703,8 +1586,7 @@ install_service() {
             ;;
     esac
 
-    # 先下载到同目录临时文件并校验，通过后才原子替换：
-    # 上游文件异常时旧单元保持不动，也不会把坏文件留在系统里
+    # 临时文件校验通过才原子替换
     local tmp
     tmp=$(mktemp "$(dirname "$dest")/.svc.XXXXXX")
     tmp_files+=("$tmp")
@@ -1742,10 +1624,7 @@ install_service() {
     service_enable_toggle enable || log_warn "启用开机自启失败"
 }
 
-# 下载并安装管理面板（zashboard），失败只告警不影响内核。
-# 压缩包来自网络：解压前先查条目清单，拒绝绝对路径、.. 与符号链接条目，
-# 避免把指向系统目录的链接当面板装上、或解压时顺着链接写到外面；
-# 新面板先暂存校验，成功后才与旧目录交换，失败时旧面板保持可用。
+# 装管理面板，解压前查条目防穿越/链接，失败不影响内核
 install_webui() {
     local zip="${ROOT_DIR}/gh-pages.zip"
     local tmpdir="${ROOT_DIR}/.webui-tmp"
@@ -1756,8 +1635,7 @@ install_webui() {
     log_info "开始下载管理面板..."
     download_file "$WEBUI_URL" "$zip" "管理面板" probe_asset || return 1
 
-    # 条目清单：-Z1 列文件名查路径穿越，-Z -l 的权限列查符号链接（l 开头）。
-    # 旧版 unzip 不支持 -Z 时退回 -l 解析；清单取不到就拒绝安装，不盲目解压。
+    # 查条目清单，取不到拒绝安装
     if ! listing=$(unzip -Z1 "$zip" 2>/dev/null); then
         listing=$(unzip -l "$zip" 2>/dev/null | awk 'NR > 3 && NF >= 4 { print $4 }') || listing=""
     fi
@@ -1867,8 +1745,7 @@ install_manager() {
     log_success "管理脚本已安装：${SHELL_FILE}"
 }
 
-# 备份当前配置，固定覆盖同一份 .bak，不累积时间戳文件。
-# keep_existing=0（覆盖安装时选择不保留）时跳过备份，直接返回 0。
+# 备份配置到固定 .bak
 backup_config() {
     local bak="${CONFIG_FILE}.bak"
     (( keep_existing )) || return 0
@@ -1931,13 +1808,7 @@ config_test() { # $1=配置文件
     return 0
 }
 
-# 把 provider 块写入 src，结果输出到 dst，带数量校验。
-# 已有 proxy-providers 段时追加到段末，并把整段缩进重排为 2/4/6 的规范层级、
-# 去掉段内空行，保证多次追加后条目始终连续且彼此对齐；
-# 仅有 # 机场配置 标记时补全段头；两者皆无则追加到文件末尾。
-# 三个分支都会顺带清掉 CR，避免 Windows 编辑过的配置把 \r 带进 YAML 值。
-# 注意：必须接收文件路径而非 stdin —— 管道会让函数在子 shell 中执行，
-# 导致 tmp_files 无法被 trap 清理。
+# 写 provider 块，带数量校验；传文件路径不用 stdin
 inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
     local block_file="$1" src="$2" dst="$3" before after dup
 
@@ -1949,10 +1820,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
     before=$(count_providers "$src")
 
     if grep -Eq "$RE_PROXY_PROVIDERS" "$src"; then
-        # 追加到段末，并把整段重排为规范缩进（provider 键 2 空格、子键 4 空格、
-        # additional-prefix 6 空格），段内空行一律去掉。
-        # 这样无论原文件是脚本生成还是手工编辑过缩进，追加后都能与既有条目对齐，
-        # 也不会出现段头与下一个顶层键之间的空行被夹到两个 provider 之间。
+        # 追加段末并重排缩进、去空行
         awk -v re_pp="$RE_PROXY_PROVIDERS" -v bf="$block_file" '
             function lead(s,    n) {
                 n = 0
@@ -2083,8 +1951,7 @@ inject_providers() { # $1=块文件 $2=源配置 $3=输出文件
     return 0
 }
 
-# 回滚配置到备份：走 atomic_install 原子替换，不原地截断正式配置，
-# 中途中断也不会留下半份文件。失败时给出可手动执行的恢复命令。
+# 回滚配置，失败给手动恢复命令
 rollback_config() { # $1=备份路径
     local bak="$1"
     if atomic_install "$bak" "$CONFIG_FILE" 600; then
@@ -2106,8 +1973,7 @@ apply_config() { # $1=备份路径
         return 1
     fi
 
-    # init 未知（如 runit/s6 系统）时无法托管服务，只保证配置有效。
-    # 缺少此分支会让 service_do 返回 1，导致每次写配置都被误判为失败并回滚。
+    # init 未知只保证配置有效
     if [[ "$init_sys" == "unknown" ]]; then
         log_warn "未识别 init 系统，跳过服务重启"
         log_warn "请手动重启使配置生效：${BIN_FILE} -d ${ROOT_DIR}"
@@ -2136,8 +2002,7 @@ apply_config() { # $1=备份路径
     log_success "配置已生效，服务运行中"
 }
 
-# 面板鉴权：远程配置不含 secret，而 external-controller 默认监听 0.0.0.0:9090，
-# 不加密钥等于把控制 API 无鉴权开放给所有能访问该端口的设备，因此是否启用由用户决定。
+# 面板鉴权由用户决定是否启用
 ask_secret() {
     # 非交互（管道安装）时无法询问，默认启用密钥，避免面板无鉴权暴露
     if ! is_interactive; then
@@ -2153,9 +2018,7 @@ ask_secret() {
     fi
 }
 
-# 未启用密钥时的统一警告，安装、重置、禁用三处共用。
-# 只提示监听范围，不拼访问地址：访问地址由状态面板的「面板地址」给出，
-# 避免探测不到本机 IPv4 时把回环地址当成对外地址显示。
+# 未启用密钥警告（三处共用）
 warn_secret_disabled() {
     local host port disp
     read -r host port <<<"$(controller_parts)"
@@ -2180,9 +2043,7 @@ warn_secret_disabled() {
     log_warn "  建议启用密钥鉴权或限制访问来源。"
 }
 
-# 读取配置中的面板密钥，仅在非空时输出。
-# 按 YAML 引号规则还原：双引号解析转义序列（\" \\ \n 等），单引号把两个
-# 单引号还原为一个；否则沿用旧密钥时 'a"b' 会被读错、写回时写成非法 YAML。
+# 读面板密钥，按 YAML 引号还原
 read_controller_secret() { # $1=配置文件
     local q=$'\x27'
     awk -v q="$q" '
@@ -2242,8 +2103,7 @@ read_controller_secret() { # $1=配置文件
     ' "$1" 2>/dev/null || true
 }
 
-# 注入面板密钥：已有非空 secret 时保留用户设置，重复执行不会重复插入。
-# $2=需要沿用旧密钥时传入（如重装保留订阅），避免用户已保存的密钥失效。
+# 注入密钥，已有非空保留
 ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），输出最终密钥
     local f="$1" reuse="${2:-}" cur new tmp q
     q=$'\x27'
@@ -2265,12 +2125,10 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
         fi
     fi
 
-    # 必须整体读入后再决定插入位置：secret 可能出现在 external-controller 之前，
-    # 单趟流式处理会先命中 controller 分支而漏掉占位空值，导致出现重复 secret 键。
+    # 整体读入再定插入位置防重复 secret
     tmp=$(mktemp "${ROOT_DIR}/.secret.XXXXXX")
     tmp_files+=("$tmp")
-    # 写入前按 YAML 双引号规则转义：沿用的旧密钥可能含引号/反斜杠，
-    # 直接拼接会写出非法 YAML，或让实际密钥与显示值不一致。
+    # 写前转义密钥
     MH_SECRET="$(escape_yaml_dq "$new")" awk -v q="$q" '
         BEGIN { s = ENVIRON["MH_SECRET"] }
         { lines[NR] = $0 }
@@ -2315,8 +2173,7 @@ ensure_controller_secret() { # $1=配置文件 $2=沿用旧密钥（可选），
     printf '%s' "$new"
 }
 
-# 解析配置里的 external-controller，输出「监听主机 端口」两段。
-# 主机已剥离 IPv6 方括号；配置缺失时按默认 0.0.0.0:9090 处理。
+# 解析 external-controller
 controller_parts() {
     local addr host port
 
@@ -2355,8 +2212,7 @@ controller_parts() {
     printf '%s %s' "${host:-0.0.0.0}" "$port"
 }
 
-# 从配置读取面板监听地址，拼成可访问的 URL
-# 监听 0.0.0.0 / :: 表示所有网卡，对外应显示本机 IPv4，而不是 0.0.0.0
+# 面板监听地址拼 URL，0.0.0.0 显示本机 IPv4
 panel_url() {
     local host port
     read -r host port <<<"$(controller_parts)"
@@ -2373,9 +2229,7 @@ panel_url() {
     printf 'http://%s:%s/ui' "$host" "$port"
 }
 
-# 抽取现有配置的 proxy-providers 段体（不含段头行），供重装时保留订阅。
-# 只取段体：inject_providers 的标记分支会自行补 proxy-providers: 段头，
-# 这里若带上段头会与它形成重复键，导致 YAML 解析失败。
+# 抽 proxy-providers 段体（不含段头）
 extract_providers() { # $1=配置文件；无该段时输出为空
     awk -v re_pp="$RE_PROXY_PROVIDERS" '
         $0 ~ re_pp { f = 1; next }
@@ -2393,8 +2247,7 @@ config_mihomo() {
     bak=$(backup_config) || die "配置备份失败，已中止"
     [[ -n "$bak" ]] && log_success "原配置已备份：${bak}"
 
-    # 覆盖安装时保留现有机场订阅，避免重装一次就要重输全部链接；
-    # keep_existing=0 时跳过，按全新安装处理（不沿用旧订阅）
+    # 覆盖安装保留订阅
     if (( keep_existing )) && [[ -f "$CONFIG_FILE" ]]; then
         keep=$(count_providers "$CONFIG_FILE")
     fi
@@ -2442,8 +2295,7 @@ config_mihomo() {
         return 1
     fi
 
-    # 面板密钥必须在校验前注入，避免把非法配置写进正式文件；
-    # 未启用时不得调用注入函数，否则它会把空 secret 占位填上值
+    # 密钥校验前注入
     if (( secret_enabled )); then
         ensure_controller_secret "$merged" "$old_secret" >/dev/null || return 1
     else
@@ -2477,8 +2329,7 @@ config_mihomo() {
     hr
 }
 
-# 跳过订阅时仍要落地一份可用配置：
-# 否则 $CONFIG_FILE 从未创建，服务无法启动，"systemctl restart mihomo" 必然失败。
+# 跳过订阅也落地可用配置
 install_default_config_only() {
     local base bak old_secret=""
     ask_secret
@@ -2486,8 +2337,7 @@ install_default_config_only() {
     bak=$(backup_config) || { log_error "配置备份失败，已中止"; return 1; }
     [[ -n "$bak" ]] && log_success "原配置已备份：${bak}"
 
-    # 沿用旧密钥：保留安装时此路径不保留订阅，但密钥没有必要每次重装都变；
-    # 选不保留则按全新安装，不沿用
+    # 保留安装沿用旧密钥
     if (( keep_existing )) && [[ -f "$CONFIG_FILE" ]]; then
         old_secret=$(read_controller_secret "$CONFIG_FILE")
     fi
@@ -2573,9 +2423,7 @@ prepare_dirs() {
             log_warn "不保留现有配置：将直接覆盖，不生成 .bak 备份"
         fi
 
-        # 不在此处停服务、删二进制：下载与校验全部在旧内核运行时完成，
-        # 真正的替换由 install_binary 负责（自带备份与失败回滚）。
-        # 否则下载失败会把机器留在"无内核"状态。
+        # 下载校验在旧内核运行时完成，不先停服务
     fi
     mkdir -p "$ROOT_DIR"
     cd "$ROOT_DIR" || die "无法进入 ${ROOT_DIR}"
@@ -2626,8 +2474,7 @@ install_mihomo() {
         if is_interactive; then
             read_input ans "请选择 [y/n，默认 y]: "
         else
-            # 非交互（管道 / 无 TTY）无法输入订阅链接：默认只装默认配置，
-            # 否则 read 遇 EOF 会让 read_input 直接 exit 130，把安装留在"有内核无配置"状态。
+            # 非交互默认只装默认配置
             ans="n"
             log_info "非交互环境，仅安装默认配置（订阅请在安装后用 mihomo 菜单 10 添加）"
         fi
@@ -2662,8 +2509,7 @@ install_mihomo() {
     cmd_row "mihomo"  "进入交互管理菜单（安装、更新、卸载、配置）"
     hr
 
-    # 只在成功横幅打印完之后删除自身：失败路径要保留脚本以便重试，
-    # 且不能靠退出码判定——取消安装 / --help / Ctrl+D 也都是 exit 0
+    # 成功横幅后才删自身
     remove_installer
 }
 

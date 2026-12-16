@@ -2,12 +2,8 @@
 
 # --------------------------------------------------
 # name   : tests/smoke.sh
-# desc   : 静态自检 —— 结构 / 语法 / 行尾 / 版本 / 固定 main 来源 / 内核通道 / 关键路径回归
-#          不安装、不改系统、不需要 root，本地与 CI 共用同一份
+# desc   : 静态自检，不安装、不改系统，本地与 CI 共用
 # usage  : bash tests/smoke.sh
-# 发布模型：
-#   脚本与配套文件固定从 GitHub main 分支获取，不提供脚本通道选择；
-#   mihomo 内核通道 stable / alpha 独立保留；版本号为三段式 X.Y.Z。
 # --------------------------------------------------
 
 # 必须用 bash 运行：dash/sh 不支持 [[ ]] 与数组。
@@ -37,8 +33,7 @@ read_versions() { # $1=文件
     printf '%s %s\n' "$header" "$const"
 }
 
-# ---------- 1. 根目录资源 ----------
-# install.sh 通过 CONFIG_URL / SERVICE_URL_* 从仓库根目录下载，缺失即安装失败。
+# 1. 根目录资源
 title '1/17 根目录资源'
 for a in "${ASSETS[@]}"; do
     if [[ ! -f "${ROOT_DIR}/${a}" ]]; then
@@ -53,7 +48,7 @@ for a in "${ASSETS[@]}"; do
     fi
 done
 
-# ---------- 2. 目录结构 ----------
+# 2. 目录结构
 title '2/17 目录结构（根目录单一来源）'
 for f in "${FILES[@]}"; do
     if [[ -f "${ROOT_DIR}/${f}" ]]; then
@@ -70,7 +65,7 @@ for d in mihomo mihomo_beta tools; do
     fi
 done
 
-# ---------- 3. 语法 ----------
+# 3. 语法
 title '3/17 bash 语法'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -81,7 +76,7 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# ---------- 4. 行尾 ----------
+# 4. 行尾
 title '4/17 行尾必须为 LF'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -92,7 +87,7 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# ---------- 5. 版本号 ----------
+# 5. 版本号
 title '5/17 版本号一致性'
 # 版本规范：三段式 X.Y.Z，脚本不设预发布后缀。
 EXPECT_VERSION=""
@@ -119,9 +114,7 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# 只动修改过的文件：带时间字段的文件被修改时，date 同步更新为修改完成时间。
-# install.sh 与 mihomo.sh 是同步组（版本号必须一致），任一修改两份一起升版、一起改 date；
-# config.yaml 不在同步组，只在它自身被修改时更新 date，这里只校验格式。
+# 版本/时间同步校验：同步组一起升版改 date，config 只查格式
 header_date() { awk '/^# date[[:space:]]*:/ { sub(/^# date[[:space:]]*:[[:space:]]*/, ""); print; exit }' "$1"; }
 date_install="$(header_date "${ROOT_DIR}/install.sh")"
 date_mihomo="$(header_date "${ROOT_DIR}/mihomo.sh")"
@@ -154,8 +147,7 @@ else
     bad "文件头 date/CHANGELOG 异常（install.sh=${date_install} mihomo.sh=${date_mihomo} config.yaml=${date_config} CHANGELOG=${changelog_ver}/${changelog_date} 今天=${today_shanghai}）"
 fi
 
-# config.yaml 真实解析校验：有 python3+PyYAML 就解析并查关键字段；
-# 没有时只查关键字段存在并明确警告跳过解析，不假绿。
+# config.yaml 解析校验，无 PyYAML 时警告跳过不假绿
 config_keys='mixed-port external-controller external-ui tun dns proxies proxy-groups rules rule-providers'
 if python3 -c 'import yaml' >/dev/null 2>&1; then
     if CONFIG_KEYS="$config_keys" python3 - "${ROOT_DIR}/config.yaml" <<'PYEOF'
@@ -185,7 +177,7 @@ else
     fi
 fi
 
-# ---------- 6. 固定 main 来源 ----------
+# 6. 固定 main 来源
 title '6/17 固定 main 来源（无脚本通道）'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -233,7 +225,7 @@ else
     bad 'mihomo.sh 自更新未锁定 main 分支提交'
 fi
 
-# ---------- 7. 内核通道保留 ----------
+# 7. 内核通道保留
 title '7/17 mihomo 内核通道 stable / alpha 保留'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -265,7 +257,7 @@ for f in "${FILES[@]}"; do
     fi
 done
 
-# ---------- 8. 可执行位与 shellcheck ----------
+# 8. 可执行位与 shellcheck
 title '8/17 可执行位 / shellcheck'
 for f in "${FILES[@]}"; do
     [[ -f "${ROOT_DIR}/${f}" ]] || continue
@@ -300,8 +292,7 @@ else
     warn '未安装 shellcheck，跳过该检查（CI 中会执行）'
 fi
 
-# ---------- 9/17 OpenRC 日志转发 ----------
-# supervise-daemon 不捕获子进程输出：服务文件不转发，OpenRC 下就不会有任何内核日志。
+# 9/17 OpenRC 日志转发
 title '9/17 OpenRC 日志转发'
 if grep -qE '^output_logger=' "${ROOT_DIR}/mihomo.openrc" \
     && grep -qE '^error_logger=' "${ROOT_DIR}/mihomo.openrc"; then
@@ -310,8 +301,7 @@ else
     bad 'mihomo.openrc 缺少 output_logger / error_logger（OpenRC 下将没有内核日志）'
 fi
 
-# ---------- 10/17 关键路径回归 ----------
-# 对应 2.6.9 的修复项：非交互安装、配置缺失守卫、步骤数一致性、启动失败提示。
+# 10/17 关键路径回归
 title '10/17 关键路径回归（非交互 / 配置缺失 / 步骤数 / 失败提示）'
 
 # 取函数体：从 "函数名()" 行开始到列首 "}" 结束，用于与运行位置无关的比对与隔离执行。
@@ -439,14 +429,10 @@ else
     ok 'Issue 模板日志说明与 syslog 方案一致'
 fi
 
-# ---------- 11/17 修复回归（2.6.12 的 A/B 修复，别改回去） ----------
+# 11/17 修复回归（2.6.12 的 A/B 修复，别改回去）
 title '11/17 修复回归（2.6.12 的 A/B 修复）'
 
-# 共用函数必须两份一致。白名单（预期差异）：
-# main 入口职责不同；setup_colors 管理脚本多亮青色；detect_network_info
-# 管理脚本多 IPv6；backup_config 安装器受 keep_existing 控制。
-# fn_names 只锚定行首「函数名()」：带行尾注释与单行定义都必须算进来，
-# 旧正则要求独占行尾，曾漏掉约一半共用函数（ensure_controller_secret 等）。
+# 共用函数两份一致（白名单为预期差异）
 fn_names() { grep -oE '^[a-z_0-9]+\(\)' "$1" | sed 's/()$//' | sort -u; }
 shared_names="$(comm -12 <(fn_names "${ROOT_DIR}/install.sh") <(fn_names "${ROOT_DIR}/mihomo.sh"))"
 shared_total="$(printf '%s\n' "$shared_names" | grep -c .)"
@@ -472,8 +458,7 @@ if (( compared + whitelisted == shared_total )); then
 else
     bad "共用函数比对计数不完整（共 ${shared_total}，比对 ${compared}，白名单 ${whitelisted}）"
 fi
-# 常量/全局初值/trap 同步：同名项两份必须一致（独有项不比，如 WEBUI_URL
-# 只在安装器、LEGACY_* 只在管理脚本）。注释差异不算，剥掉行尾注释比值。
+# 常量/全局初值/trap 同名项两份一致
 const_lines() { # $1=文件：输出 名称=值（readonly 与列首全局赋值）
     awk '
         /^readonly [A-Z_]+=/ || /^[a-z_]+=/ {
@@ -511,8 +496,7 @@ for fn in command_exists ensure_controller_secret download_file service_do; do
     fi
 done
 
-# A7：段头正则必须允许行尾注释，旧写法不许回来；且只许在 RE_PROXY_PROVIDERS
-# 常量定义处出现一次，各函数再抄字面量就是收敛被破坏。
+# A7：段头正则只许在 RE_PROXY_PROVIDERS 定义一次
 if grep -qF 'proxy-providers:[[:space:]]*$' "${ROOT_DIR}/install.sh" "${ROOT_DIR}/mihomo.sh"; then
     bad '段头正则退回旧写法（不认行尾注释）'
 else
@@ -541,8 +525,7 @@ else
     bad 'wait_active 退回"看到一次 active 就算成功"'
 fi
 
-# ---------- 12/17 修复回归（2.6.14：锁 / sysctl / 密钥 / 版本 / 面板地址） ----------
-# 抽取真实函数体在临时目录里跑，不需要 root/网络，CI 可直接执行。
+# 12/17 修复回归（抽真实函数在临时目录跑）
 title '12/17 修复回归（2.6.14）'
 tmp_dir="$(mktemp -d)"
 harness="${tmp_dir}/harness.sh"
@@ -714,8 +697,7 @@ else
 fi
 rm -rf -- "$tmp_dir"
 
-
-# ---------- 13/17 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构） ----------
+# 13/17 修复回归（2.6.15：确认输入 / 编号 / 下载移动 / 备份 / 架构）
 title '13/17 修复回归（2.6.15）'
 tmp13="$(mktemp -d)"
 harness13="${tmp13}/harness.sh"
@@ -785,8 +767,7 @@ else
     bad 'download_file 正常路径异常'
 fi
 
-# backup_config 原子备份：成功时 .bak 内容一致且权限 600；
-# 源配置不可读导致复制失败时，旧 .bak 保持完整
+# backup_config 原子备份，失败旧 .bak 保持完整
 printf 'old-backup\n' >"${tmp13}/config.yaml.bak"
 printf 'current-config\n' >"${tmp13}/config.yaml"
 if bash -c 'source "$1"; backup_config >/dev/null' _ "$harness13" \
@@ -857,7 +838,7 @@ else
     bad 'config.yaml 规则锚点缺 proxy: 默认'
 fi
 
-# ---------- 14/17 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速） ----------
+# 14/17 性能回归（并行竞速探测 / 选源复用 / 镜像并行测速）
 title '14/17 性能回归（并行探测与选源复用）'
 tmp14="$(mktemp -d)"
 harness14="${tmp14}/harness.sh"
@@ -941,7 +922,7 @@ else
 fi
 rm -rf -- "$tmp14"
 
-# ---------- 15/17 修复回归（2.6.18：自更新锁定提交不占 GitHub API 限额） ----------
+# 15/17 修复回归（2.6.18：自更新锁定提交不占 GitHub API 限额）
 title '15/17 修复回归（2.6.18）'
 tmp15="$(mktemp -d)"
 harness15="${tmp15}/harness.sh"
@@ -951,8 +932,7 @@ harness15="${tmp15}/harness.sh"
 } >"$harness15"
 pin_sha='0123456789abcdef0123456789abcdef01234567'
 
-# info/refs 正常时直接锁定，且不请求 api.github.com（未认证限额 60 次/小时/IP，
-# 共享出口被用满即 403，是旧实现频繁告警的根源）
+# info/refs 锁定且不请求 api.github.com
 pin_out="$(PIN_SHA="$pin_sha" PIN_URLS="${tmp15}/urls" bash -c '
     source "$1"
     http_get() {
@@ -1008,7 +988,7 @@ else
 fi
 rm -rf -- "$tmp15"
 
-# ---------- 16/17 修复回归（2.6.21：选源失效 / 锁定锚定 / 发版前置检查 / 死代码） ----------
+# 16/17 修复回归（2.6.21：选源失效 / 锁定锚定 / 发版前置检查 / 死代码）
 title '16/17 修复回归（2.6.21）'
 tmp16="$(mktemp -d)"
 harness16="${tmp16}/harness.sh"
@@ -1123,9 +1103,7 @@ else
     bad 'mihomo.sh 仍有 install_webui 死代码'
 fi
 
-# release 必须先过 verify（smoke + shellcheck），不能带着红 CI 发版。
-# 按 job 结构断言（needs 关系、verify 内含两项检查、无 continue-on-error 放行），
-# 只 grep 字符串会假通过。
+# release 先过 verify，按 job 结构断言
 if awk '
     /^jobs:/ { injobs = 1; next }
     injobs && /^  [a-z-]+:/ { job = $1; sub(/:/, "", job) }
@@ -1148,8 +1126,7 @@ else
 fi
 rm -rf -- "$tmp16"
 
-
-# ---------- 17/17 修复回归（2.6.22：下载分档 / 内容换源 / 进程清理 / 锁定镜像） ----------
+# 17/17 修复回归（2.6.22：下载分档 / 内容换源 / 进程清理 / 锁定镜像）
 title '17/17 修复回归（2.6.22）'
 tmp17="$(mktemp -d)"
 harness17="${tmp17}/harness.sh"
@@ -1294,7 +1271,7 @@ out17="$(PIN_SHA="$pin17" TMP17="$tmp17" bash -c '
     use_cdn=true
     fetch_pinned_commit "Abcd789JK/mihomo_scripts"
 ' _ "$harness17" "$tmp17" 2>/dev/null)" || out17=""
-if [[ "$out17" == "$pin17" ]] && head -n 1 "${tmp17}/pinurls" | grep -q '^https://m1/'; then
+if [[ "$out17" == "$pin17" ]] && grep -q '^https://m1/' < <(head -n 1 "${tmp17}/pinurls"); then
     ok 'fetch_pinned_commit 受限网络走镜像锁定'
 else
     bad "fetch_pinned_commit 镜像锁定异常（${out17}）"
@@ -1434,8 +1411,7 @@ else
 fi
 rm -rf -- "$tmp17"
 
-
-# ---------- 汇总 ----------
+# 汇总
 printf '\n'
 if (( FAILED == 0 )); then
     printf '\033[32m%s\033[0m\n' "[ PASS ] 全部检查通过（版本 ${EXPECT_VERSION:-unknown}）"

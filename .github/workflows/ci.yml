@@ -17,8 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 阻塞性检查：结构 / 语法 / 行尾 / 版本号 / 通道机制 / 通道读写
-  # 这是 main 分支保护规则里要勾选的 required status check
+  # 阻塞性检查（required status check）
   smoke:
     name: smoke
     runs-on: ubuntu-latest
@@ -30,8 +29,7 @@ jobs:
       - name: 运行静态自检
         run: bash tests/smoke.sh
 
-  # 阻塞性检查：ShellCheck 告警已清零，新增告警直接让 CI 失败。
-  # 这是 main 分支保护规则里要勾选的 required status check
+  # 阻塞性检查（required status check）
   shellcheck:
     name: shellcheck
     runs-on: ubuntu-latest
@@ -46,7 +44,7 @@ jobs:
             https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
           sudo install -m 755 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" /usr/local/bin/shellcheck
-          shellcheck --version | grep -q 'version: 0.11.0'
+          grep -q 'version: 0.11.0' < <(shellcheck --version)
 
       - name: 检查全部脚本
         run: |

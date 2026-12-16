@@ -1,15 +1,7 @@
 # name   : .github/workflows/release.yml
-# desc   : 正式版本自动发布：推送 main 后比较前后两次提交的 SCRIPT_VERSION，
-#          只有版本号真正升高时才创建 annotated Tag 并在同一次运行内创建 Release；
-#          另可手动补建历史 Tag 的 Release。正文直接取自该 Tag 自带的 CHANGELOG.md 对应章节。
-# usage  : 自动发布 —— 升版（mihomo.sh SCRIPT_VERSION + CHANGELOG.md）→ git push origin main
-#          重试当前版 —— Actions → Release → mode=retry（不填版本号，只读 main 的 SCRIPT_VERSION）
-#          补建历史版 —— Actions → Release → mode=backfill + tag=v2.6.3（默认不设为 Latest）
-# 说明   : 版本号唯一来源是 mihomo.sh 的 readonly SCRIPT_VERSION（只解析、不执行）；
-#          CHANGELOG.md 是唯一正式版本说明来源，本工作流只读不写；
-#          从不覆盖、移动或删除已有 Tag；同一 Tag 已有 Release 时跳过；
-#          Tag 创建幂等：不存在则创建，已存在且指向本次目标提交则复用，其余一律安全失败；
-#          手动入口不提供手填新版本号直接发布的模式。
+# desc   : 升版自动建 Tag 与 Release，正文取 CHANGELOG 对应章节
+# usage  : 升版 push main；retry 重试当前版；backfill 补建历史版
+# 说明   : 版本号只认 mihomo.sh 的 SCRIPT_VERSION；不覆盖已有 Tag
 
 name: Release
 
@@ -51,9 +43,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 发版前置检查：与 CI 同标准（smoke + ShellCheck 阻塞），红了不建 Tag/Release。
-  # CI 的 required check 只拦 PR 合并，拦不住 push main 触发的本工作流，故在此复跑。
-  # 检出目标与发版一致：push 验触发提交，retry 验 main，backfill 验目标 Tag。
+  # 发版前置检查：smoke + ShellCheck，红了不发版
   verify:
     name: verify
     runs-on: ubuntu-latest
@@ -75,7 +65,7 @@ jobs:
             https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
           sudo install -m 755 "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" /usr/local/bin/shellcheck
-          shellcheck --version | grep -q 'version: 0.11.0'
+          grep -q 'version: 0.11.0' < <(shellcheck --version)
 
       - name: 检查全部脚本
         run: |
@@ -107,8 +97,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 版本号唯一来源：mihomo.sh 的 readonly SCRIPT_VERSION。
-          # 只用 git show 读取源文件文本，不执行、不 source 脚本；缺失 / 重复 / 格式错误一律报错。
+          # 版本号只读文本解析，不执行脚本
           read_version() { # $1=提交 → 输出版本号
             local rev="$1" src raw n val
             if ! src="$(git show "${rev}:mihomo.sh" 2>/dev/null)"; then
@@ -128,7 +117,7 @@ jobs:
             fi
             val="$(printf '%s' "$raw" \
               | sed -E 's/^[[:space:]]*readonly[[:space:]]+SCRIPT_VERSION="([^"]*)".*$/\1/')"
-            if ! printf '%s' "$val" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
+            if ! grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' <<< "$val"; then
               echo "::error::提交 ${rev:0:7} 的 SCRIPT_VERSION 格式错误（${val}），只接受正式版本 X.Y.Z" >&2
               return 1
             fi
@@ -203,7 +192,7 @@ jobs:
               echo "::error::补建历史版本必须填写已存在的 Tag（例如 v2.6.3）"
               exit 1
             fi
-            if ! printf '%s' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
+            if ! grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' <<< "$TAG"; then
               echo "::error::Tag 不符合正式版本格式 vX.Y.Z：$TAG"
               exit 1
             fi
@@ -232,11 +221,7 @@ jobs:
         run: |
           set -euo pipefail
           PROG="$RUNNER_TEMP/extract-section.awk"
-          # 章节标题在历史上有三种写法，归一化后按版本号精确比对，避免前缀误匹配（如 2.6.35）：
-          #   ## [2.6.5] - 2026-11-29        带方括号（当前 main 的写法）
-          #   ## v2.6.5 - 2026-11-29         无方括号带 v 前缀（v2.6.5 Tag 内的写法）
-          #   ## [2.6.3-beta] - 2026-11-28   带预发布后缀（v2.6.3 Tag 内的写法）
-          # 退出码：0=唯一命中，3=没有匹配，4=出现多个匹配（必须报错，不能任取其一）
+          # CHANGELOG 章节标题归一化后精确比对，退出码 0 命中/3 无/4 多个
           cat > "$PROG" <<'AWK'
           function norm(line,   s) {
               if (line !~ /^## /) { return "" }
@@ -304,8 +289,7 @@ jobs:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
           set -euo pipefail
-          # 放在建 Tag 之前：既做重复发布判断，也作为发布凭据/网络的预检，
-          # 避免 token 或网络异常时先打出无法回收的 Tag
+          # 建 Tag 前预检，防打出无法回收的 Tag
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
           code="$(curl -sS --connect-timeout 10 --max-time 30 \
             -o /dev/null -w '%{http_code}' \
@@ -541,8 +525,7 @@ jobs:
             return 0
           }
 
-          # push/retry 不低于现有最高正式 Tag 才设 Latest（防旧分支升版
-          # 把 Latest 指针打回去）；backfill 必须显式选择 true 才生效
+          # 不低于最高正式 Tag 才设 Latest
           case "$MODE" in
             push|retry)
               if ! tags="$(git ls-remote --tags origin 'refs/tags/v*')"; then
