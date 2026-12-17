@@ -11,13 +11,13 @@ root 执行，二选一：
 直连安装（能直连 GitHub 时用）：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/0118Add/mihomo_scripts/main/install.sh)
 ```
 
 CDN 加速安装（国内直连不通时用，jsDelivr）：
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/Abcd789JK/mihomo_scripts@main/install.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/0118Add/mihomo_scripts@main/install.sh)
 ```
 
 两条装的是同一来源的 `main` 分支脚本，只是下载地址不同；jsDelivr 有缓存，刚发新版时可能晚一点才更新。装的过程中脚本会自动选源，内核和配套文件直连不通会改走镜像，不用再手动换。
