@@ -79,7 +79,7 @@ ls -l /dev/net/tun
 以 root 身份在容器内执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/Abcd789JK/mihomo_scripts/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/0118Add/mihomo_scripts/main/install.sh)
 ```
 
 脚本固定从 `main` 分支获取。
